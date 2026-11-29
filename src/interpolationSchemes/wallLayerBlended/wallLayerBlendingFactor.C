@@ -101,6 +101,8 @@ Foam::boolList Foam::wallFeatureCells
     vectorField sumN(edges.size(), Zero);
     labelList nFaces(edges.size(), 0);
     labelList nWall(edges.size(), 0);
+    labelList minWallPatch(edges.size(), labelMax);
+    labelList maxWallPatch(edges.size(), -1);
 
     forAll(pbm, patchi)
     {
@@ -115,7 +117,12 @@ Foam::boolList Foam::wallFeatureCells
             {
                 sumN[edgei] += n;
                 nFaces[edgei]++;
-                if (wall) nWall[edgei]++;
+                if (wall)
+                {
+                    nWall[edgei]++;
+                    minWallPatch[edgei] = min(minWallPatch[edgei], patchi);
+                    maxWallPatch[edgei] = max(maxWallPatch[edgei], patchi);
+                }
             }
         }
     }
@@ -123,10 +130,13 @@ Foam::boolList Foam::wallFeatureCells
     syncTools::syncEdgeList(mesh, sumN, plusEqOp<vector>(), vector::zero);
     syncTools::syncEdgeList(mesh, nFaces, plusEqOp<label>(), label(0));
     syncTools::syncEdgeList(mesh, nWall, plusEqOp<label>(), label(0));
+    syncTools::syncEdgeList(mesh, minWallPatch, minEqOp<label>(), labelMax);
+    syncTools::syncEdgeList(mesh, maxWallPatch, maxEqOp<label>(), label(-1));
 
     // A wall edge is a feature edge when it is not shared by exactly two
-    // boundary faces, when one of them is not a wall, or when their normals
-    // differ by more than featureAngle: |n1 + n2| = 2 cos(angle/2)
+    // boundary faces, when one of them is not a wall, when the two walls are
+    // different patches (a junction, also a tangential one), or when their
+    // normals differ by more than featureAngle: |n1 + n2| = 2 cos(angle/2)
     const scalar minMag =
         2*Foam::cos(0.5*featureAngle*constant::mathematical::pi/180);
 
@@ -140,6 +150,7 @@ Foam::boolList Foam::wallFeatureCells
          && (
                 nFaces[edgei] != 2
              || nWall[edgei] != 2
+             || minWallPatch[edgei] != maxWallPatch[edgei]
              || mag(sumN[edgei]) < minMag
             )
         )

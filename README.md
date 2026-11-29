@@ -322,7 +322,8 @@ Optional guards return parts of the wall layers to the second scheme:
 
 - `maxNonOrtho <deg>`: cells whose largest face non-orthogonality exceeds it;
 - `featureAngle <deg>`: the cells within n face neighbours of a wall feature edge, an edge
-  where two wall faces meet at more than the angle or where a wall meets an inlet or outlet.
+  where two wall faces meet at more than the angle, where two wall patches meet (at any angle,
+  also tangentially) or where a wall meets an inlet or outlet.
 
 ```
 div(phi,U)  Gauss wallLayerBlended 2 linear LUST grad(U);                                  // fvSchemes
@@ -350,7 +351,11 @@ step at face 1–2 from 5.1–6.1 to 3.3–3.7, raised u_τ by 4–13 % and move
 step, and with `maxNonOrtho 40` alone within 45–69 steps, there at wall edges (the floor of the
 inlet duct meeting the body, the corner between the roof and the vortex finder); with `maxNonOrtho 40 featureAngle 30`
 (3 % of the layer cells excluded) it ran 300 steps at the same Courant numbers as LUST (max
-30–33). `tutorials/wallLayerBlended/channelWMLES/Allrun -full`
+30–33), but a production run failed after 2400 steps without warning (Courant number and solver
+iterations steady). The largest change of the velocity per time step sat at the tangential
+junction of the inlet duct's outer wall with the body (0°, so no feature edge by angle), where it
+stayed at 9–10 m/s per step with linear and decayed within 5 steps with LUST; edges between two
+wall patches now count as feature edges too. `tutorials/wallLayerBlended/channelWMLES/Allrun -full`
 reruns the channel case and fails when Re_τ is more than 3 % off.
 
 ### diffusionExchange

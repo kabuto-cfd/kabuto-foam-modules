@@ -50,10 +50,13 @@ Description
       it;
     - featureAngle <deg>: the cells within nLayers face neighbours of a wall
       feature edge, i.e. an edge where two wall faces meet at more than
-      featureAngle or a wall meets an inlet / outlet (a duct entry, a sharp
-      lip, a corner between walls). Central differencing next to such edges
-      blew up a swirling LES on a polyhedral mesh within 50-70 steps, while it
-      was stable on the smooth walls.
+      featureAngle, two wall patches meet (at any angle, also tangentially)
+      or a wall meets an inlet / outlet (a duct entry, a sharp lip, a corner
+      between walls). Central differencing next to such edges blew up a
+      swirling LES on a polyhedral mesh within 50-70 steps, while it was
+      stable on the smooth walls; at the tangential junction of an inlet duct
+      with the body it kept a large step-to-step oscillation of the velocity
+      that LUST damps.
 
     The blending factor is computed once and kept in the mesh registry; not
     for meshes whose topology changes during the run.

@@ -37,8 +37,9 @@ Description
     - featureAngle (degrees): the cells within nLayers face neighbours of a
       cell touching a wall feature edge are excluded. A wall edge is a feature
       edge when its two boundary faces meet at more than featureAngle, when
-      the other face is not a wall (an inlet or outlet rim) or when it is not
-      shared by exactly two boundary faces.
+      they belong to different wall patches (a junction, also a tangential
+      one), when the other face is not a wall (an inlet or outlet rim) or
+      when it is not shared by exactly two boundary faces.
 
     The field is computed once per mesh and setting and kept in the mesh's
     registry (name wallLayerBlendingFactor_<nLayers>[_o<maxNonOrtho>]
