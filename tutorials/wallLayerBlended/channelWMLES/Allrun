@@ -1,0 +1,118 @@
+#!/bin/sh
+# wallLayerBlended in the wall-modelled LES channel of
+# tutorials/wallFunctions/channelWMLES (Re_tau ~ 2000, 40 x 30 x 30 cells,
+# WALE, nutSpaldingLESWallFunction with its defaults), with
+#     div(phi,U)  Gauss wallLayerBlended 2 linear LUST grad(U);
+# i.e. central differencing in the first two cell layers from each wall and
+# LUST above. LUST everywhere lowers the wall stress about 25 % on this grid
+# (its upwind part damps the resolved near-wall eddies); linear in the two
+# wall layers gives the result of linear everywhere.
+#
+# Usage: ./Allrun [time steps, default 300]   short run on 2 processors cut at
+#                                             a third of the channel height;
+#                                             fails when the layer count is
+#                                             wrong, also with 12 layers, which
+#                                             cross the processor boundary
+#        ./Allrun -full                       16000 steps (about 45 min serial),
+#                                             fails when Re_tau is more than
+#                                             3 % off Dean's correlation
+cd "${0%/*}" || exit 1
+. "$WM_PROJECT_DIR/bin/tools/RunFunctions"
+
+full=false
+nSteps=${1:-300}
+[ "$1" = "-full" ] && { full=true; nSteps=16000; }
+src="$FOAM_TUTORIALS/incompressibleFluid/channel395"
+[ -d "$src" ] || { echo "Allrun: $src not found" 1>&2; exit 1; }
+
+fail() { echo "Allrun: $*" 1>&2; exit 1; }
+
+rm -rf src395 case
+cp -r "$src" src395 && (cd src395 && runApplication blockMesh) || exit 1
+
+cp -r "$src" case && cd case || exit 1
+rm -rf 0 && cp -r 0.orig 0
+
+sed -i \
+    -e 's/(40 25 30) simpleGrading (1 10.7028 1)/(40 15 30) simpleGrading (1 1 1)/' \
+    -e 's/(40 25 30) simpleGrading (1 0.0934 1)/(40 15 30) simpleGrading (1 1 1)/' \
+    system/blockMeshDict
+grep -q "(40 15 30) simpleGrading (1 1 1)" system/blockMeshDict \
+    || fail "upstream blockMeshDict changed; grid not set"
+
+foamDictionary -entry nu -set 3.07e-06 constant/physicalProperties > /dev/null
+
+for wall in bottomWall topWall
+do
+    foamDictionary -entry boundaryField/$wall -set \
+        '{ type nutSpaldingLESWallFunction; value uniform 0; }' \
+        0/nut > /dev/null
+done
+
+foamDictionary -entry divSchemes/"div(phi,U)" \
+    -set "Gauss wallLayerBlended 2 linear LUST grad(U)" system/fvSchemes > /dev/null
+foamDictionary -entry libs \
+    -set '("libkabutoWallFunctions.so" "libkabutoInterpolationSchemes.so")' \
+    system/controlDict > /dev/null
+endTime=$(awk "BEGIN { print $nSteps*0.2 }")
+foamDictionary -entry endTime -set "$endTime" system/controlDict > /dev/null
+foamDictionary -entry writeInterval -set "$nSteps" system/controlDict > /dev/null
+rm -f system/functions
+
+runApplication blockMesh
+runApplication mapFields ../src395 -sourceTime 0 -consistent
+
+# 40 x 30 cells on each wall, 2 layers each: 4800 of the 40 x 30 x 30 = 36000
+nIn=4800
+if $full
+then
+    runApplication foamRun
+else
+    # Processor 0: the 10 cell rows above the bottom wall (y < 2/3), so that
+    # 12 wall layers of the bottom wall continue on processor 1
+    runApplication foamPostProcess -func writeCellCentres -time 0
+    awk '/^internalField/ { getline; n = $1; getline;
+             printf "FoamFile { format ascii; class labelList; location constant; object decompositionData; }\n%d\n(\n", n;
+             for (i = 0; i < n; i++) { getline; print ($1 < 2.0/3 ? 0 : 1) }
+             print ")"; exit }' 0/Ccy > constant/decompositionData
+    rm -f 0/C 0/Ccx 0/Ccy 0/Ccz
+    foamDictionary -entry numberOfSubdomains -set 2 system/decomposeParDict > /dev/null
+    foamDictionary -entry method -set manual system/decomposeParDict > /dev/null
+    foamDictionary -entry manualCoeffs -set '{ dataFile "decompositionData"; }' \
+        system/decomposeParDict > /dev/null
+    runApplication decomposePar
+    runParallel foamRun
+fi
+
+grep -q "^End" log.foamRun || fail "the run did not finish (see case/log.foamRun)"
+grep -q "wallLayerBlended: 2 wall layers: scheme 1 on $nIn of 36000 cells" log.foamRun \
+    || fail "no or wrong layer report of wallLayerBlended (expected $nIn of 36000 cells)"
+
+if ! $full
+then
+    # 12 layers from each wall: 24 of the 30 cell rows, 28800 cells; rows 11
+    # and 12 of the bottom wall are on processor 1 (26400 if the layers did
+    # not cross the processor boundary)
+    foamDictionary -entry divSchemes/"div(phi,U)" \
+        -set "Gauss wallLayerBlended 12 linear LUST grad(U)" system/fvSchemes > /dev/null
+    foamDictionary -entry endTime -set "$(awk "BEGIN { print $endTime + 0.2 }")" \
+        system/controlDict > /dev/null
+    runParallel -s layers12 foamRun
+    grep -q "wallLayerBlended: 12 wall layers: scheme 1 on 28800 of 36000 cells" \
+        log.foamRun.layers12 || fail "wrong layer report with 12 layers (expected 28800 of 36000 cells)"
+    echo "wallLayerBlended: layer counts correct (2 layers: $nIn cells, 12 layers: 28800)"
+    exit 0
+fi
+
+# Re_tau = u_tau h/nu (h = 1) from the driving pressure gradient (= u_tau^2/h)
+# over the second half of the run; Dean: Re_tau = 0.09 Re_b^0.88, Re_b = 2 h U_b/nu
+ReTau=$(awk '
+    /pressure gradient =/ { g[++n] = $NF }
+    END { for (i = int(n/2) + 1; i <= n; i++) { s += g[i]; m++ }
+          if (m) printf "%.0f", sqrt(s/m)/3.07e-06 }' log.foamRun)
+[ -n "$ReTau" ] || fail "no pressure gradient in case/log.foamRun"
+ReTauDean=$(awk 'BEGIN { printf "%.0f", 0.09*(2*0.1335/3.07e-06)^0.88 }')
+dev=$(awk "BEGIN { printf \"%+.1f\", 100*($ReTau/$ReTauDean - 1) }")
+echo "wallLayerBlended ran $nSteps steps: Re_tau $ReTau, Dean $ReTauDean ($dev %)"
+awk "BEGIN { d = $dev; exit !(d > -3 && d < 3) }" \
+    || fail "Re_tau $ReTau is more than 3 % off Dean's $ReTauDean"
