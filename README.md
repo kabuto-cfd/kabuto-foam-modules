@@ -16,6 +16,7 @@ through `libs (...)` (a solver module by `solver <name>;`); nothing in OpenFOAM 
 | [`sigma`](src/momentumTransportModels/LES/sigma/sigma.H) | `libkabutoMomentumTransportModels.so` | Nicoud et al.'s σ subgrid-scale model (2011): eddy viscosity from the singular values of the velocity gradient; zero in pure shear and, unlike WALE, in solid-body rotation (vortex cores, swirl); y³ at walls without damping; incompressible and compressible |
 | [`nutSpaldingLESWallFunction`](src/wallFunctions/nutSpaldingLESWallFunction/nutSpaldingLESWallFunctionFvPatchScalarField.H) | `libkabutoWallFunctions.so` | Wall-stress model for wall-modelled LES: Spalding's law fed with the velocity of a cell layer away from the wall and / or filtered in time, the remedies for the log-layer mismatch (default: wall cell, filtered in time with an automatic time scale) |
 | [`wallModelledNut`](src/wallFunctions/wallModelledNut/wallModelledNut.H) | `libkabutoWallFunctions.so` | fvConstraint: optional floor of the eddy viscosity in the wall-modelled layer at the viscosity of Spalding's law (`nutFloor yes` of `nutSpaldingLESWallFunction`) |
+| [`wallLayerBlended`](src/interpolationSchemes/wallLayerBlended/wallLayerBlended.H) | `libkabutoInterpolationSchemes.so` | Interpolation scheme: one scheme in the first n cell layers from the walls, another elsewhere, e.g. central differencing next to the walls and LUST in the bulk of a wall-modelled LES on a polyhedral mesh; optional guards return badly non-orthogonal cells and the surroundings of wall edges and corners to the second scheme |
 | [`diffusionExchange`](src/solverModules/diffusionExchange/diffusionExchange.H) | `libdiffusionExchangeSolver.so` | Solver module for `foamRun`: diffusion of a scalar with a diffusivity field (cells with D = 0 are closed), a linear exchange with a time-dependent reservoir and, optionally, convection by a frozen flux and a source field; for transport through porous or fibrous media whose cell properties come from a sub-grid model such as a pore network |
 
 ### realizableR
@@ -299,6 +300,64 @@ Kalitzin (2005), Phys. Fluids 17, 105101. Krank, Kronbichler & Wall (2018), Flow
 101, 521. Hoekstra (2000), Gas flow field and collection efficiency of cyclone separators, PhD
 thesis, TU Delft.
 
+### wallLayerBlended
+
+A wall-modelled LES on a polyhedral mesh often needs an upwind-biased convection scheme such as
+LUST (75 % linear, 25 % linear-upwind) to stay stable. Next to the walls its upwind part damps
+the few resolved eddies that carry the wall stress across the first cells, and the mean velocity
+jumps between the wall cell and the next: in the channel below, LUST instead of linear raises
+dU⁺/d ln y⁺ across the face between cells 1 and 2 from 3.4–3.7 to 6.5–6.8 (log law 2.44) and
+lowers the wall stress by about a quarter. This scheme uses one scheme in the wall layers and
+another in the bulk:
+
+```
+b_f = 1 when both cells of face f are in wall layers 1 … n, else 0
+φ_f = b_f φ_f,1 + (1 − b_f) φ_f,2
+```
+
+Layer 1 is the cells with a face on a wall patch, layer k + 1 the cells that share a face with
+layer k (across processor boundaries too); in prism layers it is the prism layer number. The
+factor is computed once and kept in the mesh registry, so the mesh topology must not change.
+Optional guards return parts of the wall layers to the second scheme:
+
+- `maxNonOrtho <deg>`: cells whose largest face non-orthogonality exceeds it;
+- `featureAngle <deg>`: the cells within n face neighbours of a wall feature edge, an edge
+  where two wall faces meet at more than the angle, where two wall patches meet (at any angle,
+  also tangentially) or where a wall meets an inlet or outlet.
+
+```
+div(phi,U)  Gauss wallLayerBlended 2 linear LUST grad(U);                                  // fvSchemes
+div(phi,U)  Gauss wallLayerBlended 2 maxNonOrtho 40 featureAngle 30 linear LUST grad(U);  // with the guards
+
+libs ("libkabutoInterpolationSchemes.so");                                                // controlDict
+```
+
+Checks. The channel of `nutSpaldingLESWallFunction` above (Re_τ ≈ 2000, 40 × 30 × 30 cells,
+WALE, default wall model, 16 000 steps):
+
+| div(phi,U) | Re_τ / Dean |
+|---|---|
+| linear | −2.1 % |
+| LUST | −14.3 % (τ_w −26 %) |
+| `wallLayerBlended 2 linear LUST` | −0.5 % |
+
+Two wall layers are enough: only the face between cells 1 and 2 matters (with σ, the step there is
+3.7 with linear everywhere, 3.6 with linear in layers 1–2 and 6.5 with LUST). In the gas cyclone
+(D = 0.29 m, polyhedral mesh, σ, wall cells of 1 mm, 3.9 M cells) linear everywhere diverged at
+the first step, and so did `CoBlended`, `filteredLinear2V` and a blend by cell quality alone
+within 61 steps. Linear in the wall layers of the body, LUST elsewhere, was stable, brought the
+step at face 1–2 from 5.1–6.1 to 3.3–3.7, raised u_τ by 4–13 % and moved the mean swirl peak from
+2.03 to 1.89–1.94 U_in (measured ≈ 1.8, Hoekstra 2000). On all walls it blew up at the second
+step, and with `maxNonOrtho 40` alone within 45–69 steps, there at wall edges (the floor of the
+inlet duct meeting the body, the corner between the roof and the vortex finder); with `maxNonOrtho 40 featureAngle 30`
+(3 % of the layer cells excluded) it ran 300 steps at the same Courant numbers as LUST (max
+30–33), but a production run failed after 2400 steps without warning (Courant number and solver
+iterations steady). The largest change of the velocity per time step sat at the tangential
+junction of the inlet duct's outer wall with the body (0°, so no feature edge by angle), where it
+stayed at 9–10 m/s per step with linear and decayed within 5 steps with LUST; edges between two
+wall patches now count as feature edges too. `tutorials/wallLayerBlended/channelWMLES/Allrun -full`
+reruns the channel case and fails when Re_τ is more than 3 % off.
+
 ### diffusionExchange
 
 A solver module for `foamRun` (`solver diffusionExchange;` in `system/controlDict`, no `libs`
@@ -409,6 +468,11 @@ The libraries go to `$FOAM_USER_LIBBIN`, which OpenFOAM searches when a case nam
   with `nutSpaldingLESWallFunction` on 2 processors, each holding one of the walls, and fails
   when the wall function did not sample both walls or write its filtered velocity; `-full` (about 45 min) also fails when Re_τ is more than 3 %
   off Dean's correlation.
+- `tutorials/wallLayerBlended/channelWMLES/Allrun [steps | -full]` runs the same channel with
+  `wallLayerBlended 2 linear LUST` on 2 processors cut at a third of the height and fails when
+  the layer count is wrong (2 layers: 4800 of 36 000 cells; 12 layers, which cross the
+  processor boundary: 28 800); `-full` also fails when Re_τ is more than 3 % off Dean's
+  correlation.
 - `tutorials/wallFunctions/channelYPlus/Allrun [-all]` runs the channel y⁺ sweep and fails when
   a y⁺-insensitive treatment is more than 6 % off; `tutorials/wallFunctions/pitzDailySteady/Allrun
   [std|ne|nes|nes2l]` runs the backward-facing step and fails when it does not reattach between

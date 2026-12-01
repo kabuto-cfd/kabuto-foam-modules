@@ -37,6 +37,11 @@ GPL-3.0-or-later. Everything here links OpenFOAM and is GPL.
     The epsilon / omega classes derive from copies of OpenFOAM's epsilon / omegaWallFunction with
     `calculate` made virtual; the Spalding ones override only `calculate`. All walls of a case use
     one family (OpenFOAM handles the wall cells of all wall-function patches from one master patch).
+  - `src/interpolationSchemes` surface interpolation schemes, `libkabutoInterpolationSchemes`:
+    - `wallLayerBlended` scheme 1 in the first n cell layers from the walls, scheme 2 elsewhere
+      (linear next to the walls, LUST in the bulk, for wall-modelled LES on polyhedral meshes);
+      the blending factor (layers by face-neighbour distance, optional `maxNonOrtho` and
+      `featureAngle` guards) in `wallLayerBlendingFactor.C`, cached in the mesh registry
   - `src/solverModules/<name>/` one library per solver module for `foamRun`, named
     `lib<name>Solver` (not `libkabuto...`): `foamRun` loads a solver module by that name
     (`solver <name>;`), so cases need no `libs` entry. One `wmake` line each in `Allwmake`.
@@ -67,6 +72,7 @@ set +e; source /opt/openfoam14/etc/bashrc; set -e
 tutorials/stressOmega/ductSecondaryFlow/Allrun 300 && tutorials/stressOmega/channel395/Allrun
 Test-wallLaw && tutorials/wallFunctions/channelYPlus/Allrun && tutorials/wallFunctions/pitzDailySteady/Allrun nes2l
 Test-sigma && tutorials/sigma/channel395/Allrun && tutorials/wallFunctions/channelWMLES/Allrun
+tutorials/wallLayerBlended/channelWMLES/Allrun
 tutorials/diffusionExchange/slab/Allrun && tutorials/diffusionExchange/tumourNodule/Allrun
 ```
 
