@@ -345,7 +345,11 @@ Two wall layers are enough: only the face between cells 1 and 2 matters (with σ
 3.7 with linear everywhere, 3.6 with linear in layers 1–2 and 6.5 with LUST). In the gas cyclone
 (D = 0.29 m, polyhedral mesh, σ, wall cells of 1 mm, 3.9 M cells) linear everywhere diverged at
 the first step, and so did `CoBlended`, `filteredLinear2V` and a blend by cell quality alone
-within 61 steps. Linear in the wall layers of the body, LUST elsewhere, was stable, brought the
+within 61 steps. The quality blend (linear where a cell's largest face non-orthogonality is below 40°,
+LUST above 50°, ramped between) failed not at the bad cells: the fastest-growing cells were good hexes
+(non-orthogonality 5–37°, skewness < 0.14) at abrupt size changes (volume ratio 0.02–0.1 at the top of the
+prism layers) and in the vortex core, so on such a grid a quality sensor alone cannot keep central differencing
+stable in the bulk. Linear in the wall layers of the body, LUST elsewhere, was stable, brought the
 step at face 1–2 from 5.1–6.1 to 3.3–3.7, raised u_τ by 4–13 % and moved the mean swirl peak from
 2.03 to 1.89–1.94 U_in (measured ≈ 1.8, Hoekstra 2000). On all walls it blew up at the second
 step, and with `maxNonOrtho 40` alone within 45–69 steps, there at wall edges (the floor of the
