@@ -1,0 +1,37 @@
+#!/bin/sh
+# nearWallTurbulentDispersion on OpenFOAM-14's TJunction tutorial (k-epsilon, a particle cloud):
+# 5 um particles stick where they touch a wall, and the case runs twice to 0.3 s, once with
+# turbulentDispersion and once with nearWallTurbulentDispersion. Fails unless the damped run
+# reports its y+ field and puts fewer particles on the walls than the isotropic one.
+#   ./Allrun            (needs the OpenFOAM-14 environment and libkabutoLagrangianModels)
+cd "${0%/*}" || exit 1
+. "$WM_PROJECT_DIR/bin/tools/RunFunctions"
+set -e
+rm -rf case
+for run in plain damped
+do
+    c=case/$run
+    mkdir -p case
+    cp -r "$FOAM_TUTORIALS/incompressibleFluid/TJunction" $c
+    # walls catch particles
+    sed -i '/defaultFaces/,/}/c\    defaultFaces\n    {\n        type            stickVelocity;\n    }' $c/0/Lagrangian/cloud/U
+    # small particles, so that turbulent diffusion rather than inertia takes them to the walls
+    cat > $c/0/Lagrangian/cloud/d <<'D'
+FoamFile { format ascii; class LagrangianScalarField; object d; }
+dimensions [length]; internalField uniform 5 [um];
+boundaryField { #includeEtc "caseDicts/setConstraintTypes"
+    ".*" { type calculated; } }
+sources { inlet { type uniformFixedValue; uniformValue 5 [um]; } }
+D
+    if [ $run = plain ]
+    then
+        dispersion='dispersion { type turbulentDispersion; }'
+    else
+        dispersion='dispersion { type nearWallTurbulentDispersion; libs ("libkabutoLagrangianModels.so"); }'
+    fi
+    sed -i "/^drag/i $dispersion\n" $c/constant/Lagrangian/cloud/LagrangianModels
+    foamDictionary -entry endTime -set 0.3 $c/system/controlDict > /dev/null
+    foamDictionary -entry writeInterval -set 0.1 $c/system/controlDict > /dev/null
+    (cd $c && runApplication blockMesh && runApplication createZones && runApplication foamRun)
+done
+python3 check.py case/plain case/damped 0.3

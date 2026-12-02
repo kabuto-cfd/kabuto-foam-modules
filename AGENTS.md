@@ -37,6 +37,11 @@ GPL-3.0-or-later. Everything here links OpenFOAM and is GPL.
     The epsilon / omega classes derive from copies of OpenFOAM's epsilon / omegaWallFunction with
     `calculate` made virtual; the Spalding ones override only `calculate`. All walls of a case use
     one family (OpenFOAM handles the wall cells of all wall-function patches from one master patch).
+  - `src/LagrangianModels` models for OpenFOAM-14's Lagrangian clouds, `libkabutoLagrangianModels`
+    (cases: `libs ("libkabutoLagrangianModels.so");` in the model's entry of `LagrangianModels`):
+    - `nearWallTurbulentDispersion` the eddy model of `turbulentDispersion` with the fluctuation
+      damped near walls (Matida et al. 2004, f_v = 1 - exp(-0.02 y+); y+ carried from the walls
+      as in the van Driest delta)
   - `src/solverModules/<name>/` one library per solver module for `foamRun`, named
     `lib<name>Solver` (not `libkabuto...`): `foamRun` loads a solver module by that name
     (`solver <name>;`), so cases need no `libs` entry. One `wmake` line each in `Allwmake`.
@@ -68,6 +73,7 @@ tutorials/stressOmega/ductSecondaryFlow/Allrun 300 && tutorials/stressOmega/chan
 Test-wallLaw && tutorials/wallFunctions/channelYPlus/Allrun && tutorials/wallFunctions/pitzDailySteady/Allrun nes2l
 Test-sigma && tutorials/sigma/channel395/Allrun && tutorials/wallFunctions/channelWMLES/Allrun
 tutorials/diffusionExchange/slab/Allrun && tutorials/diffusionExchange/tumourNodule/Allrun
+tutorials/nearWallTurbulentDispersion/TJunction/Allrun
 ```
 
 ## Code conventions

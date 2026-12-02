@@ -58,6 +58,7 @@ jobs:
           tutorials/wallFunctions/channelWMLES/Allrun
           tutorials/diffusionExchange/slab/Allrun
           tutorials/diffusionExchange/tumourNodule/Allrun
+          tutorials/nearWallTurbulentDispersion/TJunction/Allrun
 
       - name: Logs on failure
         if: failure()

@@ -17,6 +17,7 @@ through `libs (...)` (a solver module by `solver <name>;`); nothing in OpenFOAM 
 | [`nutSpaldingLESWallFunction`](src/wallFunctions/nutSpaldingLESWallFunction/nutSpaldingLESWallFunctionFvPatchScalarField.H) | `libkabutoWallFunctions.so` | Wall-stress model for wall-modelled LES: Spalding's law fed with the velocity of a cell layer away from the wall and / or filtered in time, the remedies for the log-layer mismatch (default: wall cell, filtered in time with an automatic time scale) |
 | [`wallModelledNut`](src/wallFunctions/wallModelledNut/wallModelledNut.H) | `libkabutoWallFunctions.so` | fvConstraint: optional floor of the eddy viscosity in the wall-modelled layer at the viscosity of Spalding's law (`nutFloor yes` of `nutSpaldingLESWallFunction`) |
 | [`diffusionExchange`](src/solverModules/diffusionExchange/diffusionExchange.H) | `libdiffusionExchangeSolver.so` | Solver module for `foamRun`: diffusion of a scalar with a diffusivity field (cells with D = 0 are closed), a linear exchange with a time-dependent reservoir and, optionally, convection by a frozen flux and a source field; for transport through porous or fibrous media whose cell properties come from a sub-grid model such as a pore network |
+| [`nearWallTurbulentDispersion`](src/LagrangianModels/nearWallTurbulentDispersion/nearWallTurbulentDispersion.H) | `libkabutoLagrangianModels.so` | Turbulent dispersion of particles (the eddy model of OpenFOAM-14's `turbulentDispersion`) with the fluctuation damped near walls as in Matida et al. (2004): f_v = 1 − exp(−0.02 y⁺), on the wall-normal component (default) or the whole fluctuation |
 
 ### realizableR
 
@@ -380,6 +381,44 @@ has been compared with diffusion measurements in agarose gel only (Fatin-Rouge, 
 Buffle, *Biophys. J.* 86, 2004), not with tissue: a demonstration of the solver, not a
 validated model, and not for any clinical use.
 
+### nearWallTurbulentDispersion
+
+`turbulentDispersion` of OpenFOAM-14's Lagrangian clouds gives each particle a random eddy
+velocity of size sqrt(2k/3) in every direction, the wall-normal one included. Next to a wall
+real turbulence has almost no wall-normal fluctuation, so the isotropic model throws small
+particles onto the walls; with a RANS model that keeps k large at the wall-adjacent cells
+(Reynolds-stress, k-epsilon) inhaled-aerosol deposition comes out several times too high.
+`nearWallTurbulentDispersion` is the same eddy model with the fluctuation damped by
+
+    f_v = 1 - exp(-C_v y+),   C_v = 0.02          (Matida et al. 2004)
+
+on the component along the wall normal (default, `component normal`) or on the whole
+fluctuation (`component all`). y+ uses the distance to the nearest wall and the friction
+velocity at that wall, carried into the domain as in OpenFOAM's van Driest LES delta (up to
+`yPlusCutOff`, default 500, beyond which f_v = 1). The eddy lifetime is unchanged.
+
+```
+// constant/Lagrangian/<cloud>/LagrangianModels
+dispersion
+{
+    type        nearWallTurbulentDispersion;
+    libs        ("libkabutoLagrangianModels.so");
+    Cmu         0.09;
+    Cv          0.02;
+    component   normal;     // or all
+    frozen      false;      // true: y+ found once, for particles on a frozen flow
+}
+```
+
+The log reports `nearWallTurbulentDispersion: f_v < 0.5 in <n> of <N> cells` when y+ is found.
+
+The correction is a fit for attached boundary layers: at separation or stagnation
+(an airway carina) u_tau is small and the fluctuation is damped there too. It does not
+remove the drift of particles towards low k that eddy models carry.
+
+Reference: Matida, E. A., Finlay, W. H., Lange, C. F., Grgic, B. (2004). Improved numerical
+simulation of aerosol deposition in an idealized mouth-throat. *J. Aerosol Sci.* 35(1), 1-19.
+
 ## Build
 
 ```bash
@@ -417,6 +456,10 @@ The libraries go to `$FOAM_USER_LIBBIN`, which OpenFOAM searches when a case nam
   1-D cases and fails when a result is off its exact solution;
   `tutorials/diffusionExchange/tumourNodule/Allrun` runs the illustrative nodule case and fails
   when it is more than 3 % off an independent explicit scheme or a closed cell leaks.
+- `tutorials/nearWallTurbulentDispersion/TJunction/Allrun` copies OpenFOAM-14's `TJunction`
+  tutorial (k-ε, a particle cloud), makes the walls catch 5 µm particles and runs it twice to
+  0.3 s, with `turbulentDispersion` and with `nearWallTurbulentDispersion`; it fails when the
+  damped run does not report its y⁺ field or puts as many particles on the walls (seconds).
 
 GitHub Actions builds every module against the openfoam.org OpenFOAM-14 package on
 Ubuntu 24.04 and runs all of these for every change.
@@ -431,3 +474,4 @@ Copyright (C) 2026 Kabuto CFD.
 This offering is not approved or endorsed by OpenCFD Limited, producer and distributor of the
 OpenFOAM software via www.openfoam.com, and owner of the OPENFOAM® and OpenCFD® trade marks,
 nor by the OpenFOAM Foundation.
+
