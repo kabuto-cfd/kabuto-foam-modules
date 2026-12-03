@@ -42,6 +42,10 @@ GPL-3.0-or-later. Everything here links OpenFOAM and is GPL.
       (linear next to the walls, LUST in the bulk, for wall-modelled LES on polyhedral meshes);
       the blending factor (layers by face-neighbour distance, optional `maxNonOrtho` and
       `featureAngle` guards) in `wallLayerBlendingFactor.C`, cached in the mesh registry
+  - `src/functionObjects` function objects, `libkabutoFunctionObjects`:
+    - `blendingFactorFromZone` the face field `localBlended` reads (`UBlendingFactor` by default)
+      made once at the start: `zoneValue` (0) on the faces of a faceZone, `defaultValue` (1)
+      elsewhere; decomposePar splits the zone, so a processor face gets the same value on both sides
   - `src/solverModules/<name>/` one library per solver module for `foamRun`, named
     `lib<name>Solver` (not `libkabuto...`): `foamRun` loads a solver module by that name
     (`solver <name>;`), so cases need no `libs` entry. One `wmake` line each in `Allwmake`.
@@ -72,7 +76,7 @@ set +e; source /opt/openfoam14/etc/bashrc; set -e
 tutorials/stressOmega/ductSecondaryFlow/Allrun 300 && tutorials/stressOmega/channel395/Allrun
 Test-wallLaw && tutorials/wallFunctions/channelYPlus/Allrun && tutorials/wallFunctions/pitzDailySteady/Allrun nes2l
 Test-sigma && tutorials/sigma/channel395/Allrun && tutorials/wallFunctions/channelWMLES/Allrun
-tutorials/wallLayerBlended/channelWMLES/Allrun
+tutorials/wallLayerBlended/channelWMLES/Allrun && tutorials/blendingFactorFromZone/cavity/Allrun
 tutorials/diffusionExchange/slab/Allrun && tutorials/diffusionExchange/tumourNodule/Allrun
 ```
 

@@ -1,0 +1,104 @@
+#!/bin/sh
+# blendingFactorFromZone in the lid-driven cavity of
+# $FOAM_TUTORIALS/incompressibleFluid/cavity (20 x 20 cells), with
+#     div(phi,U)  Gauss localBlended linearUpwind grad(U) upwind;
+# and UBlendingFactor made from a faceZone: 0 (upwind) on its faces, 1
+# (linearUpwind) elsewhere. 10 time steps.
+#
+# Fails when
+#   - with a zone of every face, U is not bit for bit that of upwind everywhere
+#     (the field was not made, or not with the right values),
+#   - with a zone of half the internal faces, U is that of linearUpwind
+#     everywhere (the zone did not act),
+#   - that run on 2 processors, cut across the zone, differs from the serial
+#     one by more than rounding (1e-5 in U).
+#
+# Usage: ./Allrun
+cd "${0%/*}" || exit 1
+. "$WM_PROJECT_DIR/bin/tools/RunFunctions"
+
+src="$FOAM_TUTORIALS/incompressibleFluid/cavity"
+[ -d "$src" ] || { echo "Allrun: $src not found" 1>&2; exit 1; }
+fail() { echo "Allrun: $*" 1>&2; exit 1; }
+
+# faceZones <case> <number of faces>: one faceZone kabutoBlendUpwind of the
+# faces 0 .. n-1 (the internal faces come first)
+faceZones()
+{
+    awk -v n="$2" 'BEGIN {
+        printf "FoamFile\n{\n    format      ascii;\n    class       faceZoneList;\n"
+        printf "    location    \"constant/polyMesh\";\n    object      faceZones;\n}\n\n"
+        printf "1\n(\nkabutoBlendUpwind\n{\n    type faceZone;\n    faceLabels List<label> %d(", n
+        for (i = 0; i < n; i++) printf "%s%d", (i ? " " : ""), i
+        printf ");\n    flipMap List<bool> %d(", n
+        for (i = 0; i < n; i++) printf "%s0", (i ? " " : "")
+        printf ");\n}\n)\n"
+    }' > "$1/constant/polyMesh/faceZones"
+}
+
+# setUp <case> <div(phi,U)> [zone faces]: the upstream case, meshed, run 10 steps
+setUp()
+{
+    rm -rf "$1" && cp -r "$src" "$1" || exit 1
+    (cd "$1" && runApplication blockMesh) || exit 1
+    foamDictionary -entry endTime -set 0.05 "$1/system/controlDict" > /dev/null
+    foamDictionary -entry writeInterval -set 10 "$1/system/controlDict" > /dev/null
+    foamDictionary -entry divSchemes/"div(phi,U)" -set "$2" "$1/system/fvSchemes" > /dev/null
+    if [ -n "$3" ]
+    then
+        faceZones "$1" "$3"
+        foamDictionary -entry libs -set '("libkabutoFunctionObjects.so")' \
+            "$1/system/controlDict" > /dev/null
+        foamDictionary -entry functions -set \
+            '{ blendUpwind { type blendingFactorFromZone; zone kabutoBlendUpwind; } }' \
+            "$1/system/controlDict" > /dev/null
+    fi
+}
+
+blended="Gauss localBlended linearUpwind grad(U) upwind"
+
+# working copies under cases/ (ignored by git)
+rm -rf cases && mkdir cases && cd cases || exit 1
+
+setUp upwind "Gauss upwind"
+setUp linearUpwind "Gauss linearUpwind grad(U)"
+nFaces=$(sed -n 's/.*nFaces: *\([0-9]*\).*/\1/p' upwind/constant/polyMesh/owner)
+nInternal=$(sed -n 's/.*nInternalFaces: *\([0-9]*\).*/\1/p' upwind/constant/polyMesh/owner)
+[ -n "$nFaces" ] && [ -n "$nInternal" ] || fail "face counts not found in the owner file"
+setUp all "$blended" "$nFaces"
+setUp half "$blended" $((nInternal / 2))
+setUp halfParallel "$blended" $((nInternal / 2))
+foamDictionary -entry numberOfSubdomains -set 2 halfParallel/system/decomposeParDict \
+    > /dev/null 2>&1 || cat > halfParallel/system/decomposeParDict <<'DICT'
+FoamFile { format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+decomposer      simple;
+simpleCoeffs { n (2 1 1); }
+DICT
+
+for c in upwind linearUpwind all half
+do
+    (cd $c && runApplication foamRun) || fail "$c did not run"
+done
+(cd halfParallel && runApplication decomposePar && runParallel foamRun \
+    && runApplication reconstructPar) || fail "halfParallel did not run"
+
+grep -q "UBlendingFactor = 0 on $((nInternal / 2)) internal" half/log.foamRun \
+    || fail "half: the zone's faces were not all set"
+
+cmp -s all/0.05/U upwind/0.05/U \
+    || fail "a zone of every face does not give upwind's U"
+cmp -s half/0.05/U linearUpwind/0.05/U \
+    && fail "a zone of half the faces gives linearUpwind's U: the zone did not act"
+
+# the largest difference in U between the serial and the parallel run
+largest=$(paste half/0.05/U halfParallel/0.05/U | awk '
+    /^\(.*\)\t\(.*\)$/ {
+        gsub(/[()]/, ""); n = split($0, v, /[ \t]+/)
+        if (n == 6) for (i = 1; i <= 3; i++) { d = v[i] - v[i + 3]; if (d < 0) d = -d; if (d > m) m = d }
+    }
+    END { printf "%g", m + 0 }')
+awk -v d="$largest" 'BEGIN { exit !(d < 1e-5) }' \
+    || fail "2 processors differ from serial by $largest in U"
+
+echo "Allrun: OK (upwind with every face, a different U with half, serial and 2 processors within $largest)"

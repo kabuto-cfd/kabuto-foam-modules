@@ -19,6 +19,7 @@ wmake $targetType src/fvConstraints
 wmake $targetType src/momentumTransportModels
 wmake $targetType src/wallFunctions
 wmake $targetType src/interpolationSchemes
+wmake $targetType src/functionObjects
 wmake $targetType src/solverModules/diffusionExchange
 
 # Tests (not installed anywhere but $FOAM_USER_APPBIN)

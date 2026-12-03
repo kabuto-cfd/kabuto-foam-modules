@@ -57,6 +57,7 @@ jobs:
           tutorials/sigma/channel395/Allrun
           tutorials/wallFunctions/channelWMLES/Allrun
           tutorials/wallLayerBlended/channelWMLES/Allrun
+          tutorials/blendingFactorFromZone/cavity/Allrun
           tutorials/diffusionExchange/slab/Allrun
           tutorials/diffusionExchange/tumourNodule/Allrun
 
