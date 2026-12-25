@@ -8,6 +8,7 @@ program, and `kabuto-runtime-env` prints them for a shell:
     eval "$(kabuto-runtime-env)"
 """
 import os
+import re
 import sys
 import sysconfig
 from pathlib import Path
@@ -42,12 +43,40 @@ def environment(base=None):
     return env
 
 
+def solvers():
+    """the solver modules `foamRun` and `foamMultiRun` find in this package"""
+    return sorted(p.name[3:-len("Solver.so")] for p in LIB.glob("lib*Solver.so") if p.name != "libbasicFluidSolver.so")  # (a base class)
+
+
+def _asked_solvers(name, args):
+    """the solver modules a run asks for by its options or its system/controlDict (comments left out)"""
+    if "-solver" in args[:-1]:
+        return [args[args.index("-solver") + 1]]
+    case = Path(args[args.index("-case") + 1]) if "-case" in args[:-1] else Path(".")
+    try:
+        text = (case / "system" / "controlDict").read_text(errors="replace")
+    except OSError:
+        return []
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=re.S)
+    if name == "foamMultiRun":
+        block = re.search(r"\bregionSolvers\s*\{([^{}]*)\}", text)
+        return re.findall(r"\S+\s+(\w+)\s*;", block.group(1)) if block else []
+    return re.findall(r"^\s*solver\s+(\w+)\s*;", text, re.M)[:1]
+
+
 def _run():
-    name = Path(sys.argv[0]).name
+    name, args = Path(sys.argv[0]).name, sys.argv[1:]
     program = BIN / name
     if not program.is_file():
         sys.exit(f"{name}: not in this package. It has: {', '.join(sorted(p.name for p in BIN.iterdir()))}")
-    os.execve(program, [str(program)] + sys.argv[1:], environment())
+    env = environment()
+    if name in ("foamRun", "foamMultiRun"):
+        for solver in _asked_solvers(name, args):
+            library = f"lib{solver}Solver.so"
+            if not any((Path(folder) / library).is_file() for folder in env["LD_LIBRARY_PATH"].split(os.pathsep) if folder):
+                sys.exit(f"{name}: the solver '{solver}' is not in kabuto-cfd-runtime, which holds what a Kabuto Meshing case "
+                         f"runs: {', '.join(solvers())}. For the others install the whole of OpenFOAM-14 from openfoam.org.")
+    os.execve(program, [str(program)] + args, env)
 
 
 def _print_environment():
@@ -60,4 +89,7 @@ def _print_environment():
         if env[key] != own.get(key):
             value = env[key].replace("'", "'\\''")
             print(f"export {key}='{value}'")
-    print(f"export PATH='{BIN}':\"$PATH\"")
+    # the wrappers' own folder, where it is not on the PATH yet (an environment called by its full path)
+    scripts = str(Path(sys.argv[0]).resolve().parent)
+    if scripts not in own.get("PATH", "").split(os.pathsep):
+        print(f"export PATH='{scripts}':\"$PATH\"")

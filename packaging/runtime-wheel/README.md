@@ -10,7 +10,8 @@ It holds ten programs of OPENFOAM® version 14 as the OpenFOAM Foundation publis
 `decomposePar`, `reconstructPar`, `potentialFoam`, `checkMesh`, `foamDictionary`, `foamPostProcess`, `splitMeshRegions`,
 `createZones`), the libraries they load, and Kabuto CFD's add-on libraries (kabuto-foam-modules). Linux on x86-64 with glibc
 2.38 or later (Ubuntu 24.04, Debian 13). MPI comes from the `openmpi` package. There is no compiler set-up, no tutorial and
-no other solver in it: for those install the whole of it from openfoam.org.
+no other solver in it: for those install the whole of it from openfoam.org. A case that asks for a
+solver left out stops with a sentence that says so.
 
 `kabuto-runtime-env` prints what a shell needs, as `etc/bashrc` would set it; as root, as in many containers, also the two
 variables without which Open MPI's `mpirun` refuses to start.
