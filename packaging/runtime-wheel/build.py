@@ -25,7 +25,8 @@ LOADED = ["libincompressibleFluidSolver.so", "libfluidSolver.so", "libsolidSolve
           "libfluidThermoThermophysicalTransportModels.so", "libsolidThermophysicalTransportModels.so",
           "libcoupledThermophysicalTransportModels.so", "libfluidThermophysicalModels.so", "libsolidThermo.so",
           "libthermophysicalProperties.so", "libfvModels.so", "libfvConstraints.so", "libfieldFunctionObjects.so",
-          "libforces.so", "libsampling.so", "libscotchDecomp.so"]
+          "libforces.so", "libsampling.so", "libscotchDecomp.so",
+          "libutilityFunctionObjects.so", "libsolverFunctionObjects.so"]  # (`residuals`, `time`; `age`, `scalarTransport`)
 OUTSIDE = {"libc.so.6", "libm.so.6", "libgcc_s.so.1", "libstdc++.so.6", "libz.so.1", "ld-linux-x86-64.so.2",
            "libmpi.so.40"}  # the system's, and MPI's
 
@@ -100,6 +101,9 @@ def main():
             add(f"kabuto_runtime/openfoam/lib/{to}", src.read_bytes(), 0o755)
         for f in ("configDict", "cellModels"):
             add(f"kabuto_runtime/openfoam/etc/{f}", (a.openfoam / "etc" / f).read_bytes())
+        for f in sorted((a.openfoam / "etc" / "caseDicts").rglob("*")):  # what `#includeFunc` and the like read; 0.05 MB packed
+            if f.is_file():
+                add(f"kabuto_runtime/openfoam/etc/{f.relative_to(a.openfoam / 'etc').as_posix()}", f.read_bytes())
         add("kabuto_runtime/openfoam/COPYING", (a.openfoam / "COPYING").read_bytes())
         for f in ("LICENSE_en.txt", "doc/CeCILL-C_V1-en.txt"):  # the first only points to the second, the licence's text
             found = list(a.openfoam.glob(f"thirdparty/scotch_*/{f}"))
