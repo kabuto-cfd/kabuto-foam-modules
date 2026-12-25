@@ -1,0 +1,32 @@
+# kabuto-cfd-runtime (a draft; nothing published)
+
+The flow solvers that a case written by Kabuto Meshing runs, as one Python package:
+
+    pip install kabuto-cfd-runtime
+    eval "$(kabuto-runtime-env)"
+    ./run.sh 2
+
+It holds ten programs of OPENFOAM® version 14 as the OpenFOAM Foundation publishes it (`foamRun`, `foamMultiRun`,
+`decomposePar`, `reconstructPar`, `potentialFoam`, `checkMesh`, `foamDictionary`, `foamPostProcess`, `splitMeshRegions`,
+`createZones`), the libraries they load, and Kabuto CFD's add-on libraries (kabuto-foam-modules). Linux on x86-64 with glibc
+2.38 or later (Ubuntu 24.04, Debian 13). MPI comes from the `openmpi` package. There is no compiler set-up, no tutorial and
+no other solver in it: for those install the whole of it from openfoam.org.
+
+`kabuto-runtime-env` prints what a shell needs, as `etc/bashrc` would set it; as root, as in many containers, also the two
+variables without which Open MPI's `mpirun` refuses to start.
+
+## Whose work this is
+
+The programs and libraries are the OpenFOAM Foundation's, its package 20261008 for Ubuntu 24.04, every file unchanged: this
+package leaves files out and adds the wrappers that set the environment.
+
+This offering is not approved or endorsed by OpenCFD Limited, producer and distributor of the OpenFOAM software via
+www.openfoam.com, and owner of the OPENFOAM® and OpenCFD® trade marks. Nor is it by the OpenFOAM Foundation.
+
+## Licence and source
+
+GNU General Public License, version 3 or later (`openfoam/COPYING` in the package). The complete corresponding source is
+beside the release `openfoam14-runtime-20261008` of https://github.com/kabuto-cfd/kabuto-foam-modules
+(`OpenFOAM-14-20261008-source.tar.gz`); that repository is the source of the add-on libraries, the wrappers and this package's
+build script. Scotch, which divides a mesh among processes, is under the CeCILL-C licence
+(`openfoam/scotch-LICENSE_en.txt`).
