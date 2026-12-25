@@ -107,7 +107,7 @@ def main():
             "Classifier: License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)\n"
             "Classifier: Operating System :: POSIX :: Linux\nClassifier: Topic :: Scientific/Engineering :: Physics\n"
             "Project-URL: Source, https://github.com/kabuto-cfd/kabuto-foam-modules\n"
-            "Requires-Python: >=3.9\nRequires-Dist: openmpi>=4.1.7\nDescription-Content-Type: text/markdown\n\n" + readme).encode())
+            "Requires-Python: >=3.9\nRequires-Dist: openmpi==5.0.11\nDescription-Content-Type: text/markdown\n\n" + readme).encode())
         add(f"{info}/WHEEL", f"Wheel-Version: 1.0\nGenerator: kabuto-foam-modules\nRoot-Is-Purelib: false\nTag: {tag}\n".encode())
         scripts = "".join(f"{p} = kabuto_runtime:_run\n" for p in PROGRAMS)
         add(f"{info}/entry_points.txt", ("[console_scripts]\n" + scripts + "kabuto-runtime-env = kabuto_runtime:_print_environment\n").encode())
