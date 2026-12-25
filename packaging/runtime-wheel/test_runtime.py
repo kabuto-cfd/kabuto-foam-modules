@@ -5,6 +5,7 @@ one the package does not hold, the environment. python3 packaging/runtime-wheel/
 import contextlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -78,6 +79,14 @@ class Runtime(unittest.TestCase):
             kr._print_environment()
         self.assertIn("export WM_PROJECT_VERSION='14'", out.getvalue())
         self.assertIn("export PATH='/x y':\"$PATH\"", out.getvalue())
+
+
+class Build(unittest.TestCase):
+    def test_the_commit_of_the_add_ons_is_asked_for(self):
+        for more in ([], ["--modules-commit", "f0516b8"]):
+            ran = subprocess.run([sys.executable, str(Path(__file__).with_name("build.py")), "--modules", "."] + more, capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 1)
+            self.assertIn("--modules needs --modules-commit", ran.stderr)
 
 
 if __name__ == "__main__":

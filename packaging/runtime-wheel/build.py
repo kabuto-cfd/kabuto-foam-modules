@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Kabuto CFD. GPL-3.0-or-later
-"""build.py --openfoam /opt/openfoam14 --modules $FOAM_USER_LIBBIN --out dist [--version 14.20261008.0]
+"""build.py --openfoam /opt/openfoam14 --modules $FOAM_USER_LIBBIN --modules-commit <commit> --out dist [--version 14.20261008.0]
 
 Makes a wheel of the part of OpenFOAM-14 that a Kabuto Meshing case runs: the programs of PROGRAMS, the libraries they
 need and those a case loads at run time (LOADED), found by following NEEDED entries, and the libraries of this
-repository. Every file is the installed package's own, unchanged. MPI comes from the `openmpi` package on PyPI.
+repository, whose commit is written into the wheel (SOURCES.txt). Every file is the installed package's own, unchanged. MPI comes from the `openmpi` package on PyPI.
 Standard library only (and `readelf`)."""
 import argparse
 import base64
@@ -38,10 +38,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--openfoam", type=Path, default=Path("/opt/openfoam14"))
     ap.add_argument("--modules", type=Path, help="the folder of this repository's built libraries")
+    ap.add_argument("--modules-commit", default="", help="the commit of this repository they were built from (40 characters)")
+    ap.add_argument("--package", default="20261008", help="the version of the openfoam14 package that is installed")
     ap.add_argument("--out", type=Path, default=Path("dist"))
     ap.add_argument("--version", default="14.20261008.0.dev0")
     ap.add_argument("--name", default="kabuto-cfd-runtime")
     a = ap.parse_args()
+    if a.modules and not re.fullmatch(r"[0-9a-f]{40}", a.modules_commit):
+        sys.exit("--modules needs --modules-commit: the full commit its libraries were built from")
     here = Path(__file__).resolve().parent
     plat = a.openfoam / "platforms/linux64GccDPInt32Opt"
     third = a.openfoam / "thirdparty/platforms/linux64GccDPInt32/lib/openmpi-system"
@@ -99,6 +103,12 @@ def main():
         for f in ("LICENSE_en.txt",):
             for src in a.openfoam.glob(f"thirdparty/scotch_*/{f}"):
                 add(f"kabuto_runtime/openfoam/scotch-{f}", src.read_bytes())
+        home = "https://github.com/kabuto-cfd/kabuto-foam-modules"
+        sources = (f"OpenFOAM-14, the OpenFOAM Foundation's package {a.package} for Ubuntu 24.04, unchanged. Its complete source:\n"
+                   f"  {home}/releases/tag/openfoam14-runtime-{a.package}\n")
+        if mine:
+            sources += f"{', '.join(p.name for p in mine)}: built from\n  {home}/tree/{a.modules_commit}\n"
+        add("kabuto_runtime/openfoam/SOURCES.txt", sources.encode())
         readme = (here / "README.md").read_text()
         add(f"{info}/METADATA", (
             f"Metadata-Version: 2.1\nName: {a.name}\nVersion: {a.version}\n"
