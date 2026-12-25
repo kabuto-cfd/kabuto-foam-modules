@@ -9,4 +9,5 @@ wclean src/functionObjects
 wclean src/solverModules/diffusionExchange
 wclean test/realizableR
 wclean test/wallLaw
+wclean test/wallCellKOmega
 wclean test/sigma

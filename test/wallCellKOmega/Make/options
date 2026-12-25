@@ -1,0 +1,11 @@
+EXE_INC = \
+    -I../../src/wallFunctions/wallCellKOmega \
+    -I../../src/wallFunctions/wallLaw \
+    -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/meshTools/lnInclude
+
+EXE_LIBS = \
+    -L$(FOAM_USER_LIBBIN) \
+    -lkabutoWallFunctions \
+    -lfiniteVolume \
+    -lmeshTools

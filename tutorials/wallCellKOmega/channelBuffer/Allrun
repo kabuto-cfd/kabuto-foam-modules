@@ -1,0 +1,52 @@
+#!/bin/sh
+# wallCellKOmega in a plane channel (Re_tau 1864 by Dean's correlation, above
+# the two channels its table was made from): the first cell centre at
+# y+ = 6, 10 and 20 with OpenFOAM's wall functions, without the constraint and
+# with it. Re_tau, from the converged pressure gradient (= wall shear stress,
+# h = 1), is compared with the same model's at y+ = 1. Fails if it is more than
+# 3 % off with the constraint.
+#
+#   ./Allrun            the case of tutorials/wallFunctions/channelYPlus,
+#                       kOmegaSST with nutUSpaldingWallFunction
+#   ./Allrun <nut>      another wall function for nut
+cd "${0%/*}" || exit 1
+
+nut=${1:-nutUSpaldingWallFunction}
+
+rm -rf cases results.txt
+mkdir cases
+
+# <y+> <raw|held>: Re_tau
+ReTau() {
+    d=cases/${2}_$1
+    python3 ../../wallFunctions/channelYPlus/makeCase.py "$d" kOmegaSST std "$1" > /dev/null
+    sed -i "s/nutkWallFunction/$nut/" "$d/0/nut"
+    [ "$2" = raw ] || cat >> "$d/system/fvConstraints" << 'EOF'
+wallCells
+{
+    type        wallCellKOmega;
+    libs        ("libkabutoWallFunctions.so");
+}
+EOF
+    (cd "$d" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) \
+        || { echo 0; return; }
+    pg=$(grep "pressure gradient =" "$d/log.foamRun" | tail -1 \
+        | sed 's/.*pressure gradient = //')
+    awk -v pg="${pg:-0}" 'BEGIN { print sqrt(pg > 0 ? pg : 0)/2.5e-5 }'
+}
+
+status=0
+ref=$(ReTau 1 raw)
+awk -v r="$ref" 'BEGIN { printf "y+  1  Re_tau %5.0f\n", r; exit !(r > 0) }' \
+    | tee -a results.txt
+for yp in 6 10 20
+do
+    raw=$(ReTau $yp raw); held=$(ReTau $yp held)
+    line=$(awk -v r="$ref" -v a="$raw" -v b="$held" -v yp="$yp" 'BEGIN {
+        if (r <= 0) exit 1
+        da = 100*(a/r - 1); db = 100*(b/r - 1)
+        printf "y+ %2d  without %5.0f %+5.1f %%   with wallCellKOmega %5.0f %+5.1f %%", yp, a, da, b, db
+        exit (db > 3 || db < -3) }') || { line="$line  <- off by more than 3 %"; status=1; }
+    echo "$line" | tee -a results.txt
+done
+exit $status

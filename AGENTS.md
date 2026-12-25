@@ -34,6 +34,9 @@ GPL-3.0-or-later. Everything here links OpenFOAM and is GPL.
       with a velocity sampled `sampleLayer` cells from the wall and / or filtered in time (`Tf`,
       default `auto`), the remedies for the log-layer mismatch; the filtered velocity is written
       with the field. Its optional `nutFloor` acts through the `wallModelledNut` fvConstraint
+    - `wallCellKOmega` fvConstraint for kOmegaSST: k and omega of wall cells at y+ 3 to 30 held at the
+      model's own near-wall profile (`profile`, unit-tested by `test/wallCellKOmega`); with
+      `nutUSpaldingWallFunction` only (`nutkWallFunction` is refused: it reads the cell's k)
     The epsilon / omega classes derive from copies of OpenFOAM's epsilon / omegaWallFunction with
     `calculate` made virtual; the Spalding ones override only `calculate`. All walls of a case use
     one family (OpenFOAM handles the wall cells of all wall-function patches from one master patch).
@@ -75,6 +78,7 @@ set +e; source /opt/openfoam14/etc/bashrc; set -e
 ./Allwmake -j 2 && Test-realizableR && tutorials/realizableR/ductSecondaryFlow/Allrun 100
 tutorials/stressOmega/ductSecondaryFlow/Allrun 300 && tutorials/stressOmega/channel395/Allrun
 Test-wallLaw && tutorials/wallFunctions/channelYPlus/Allrun && tutorials/wallFunctions/pitzDailySteady/Allrun nes2l
+Test-wallCellKOmega && tutorials/wallCellKOmega/channelBuffer/Allrun
 Test-sigma && tutorials/sigma/channel395/Allrun && tutorials/wallFunctions/channelWMLES/Allrun
 tutorials/wallLayerBlended/channelWMLES/Allrun && tutorials/blendingFactorFromZone/cavity/Allrun
 tutorials/diffusionExchange/slab/Allrun && tutorials/diffusionExchange/tumourNodule/Allrun

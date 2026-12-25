@@ -13,6 +13,7 @@ through `libs (...)` (a solver module by `solver <name>;`); nothing in OpenFOAM 
 | [`nut/epsilon/omegaNonEquilibriumWallFunction`](src/wallFunctions/nutNonEquilibriumWallFunction/nutNonEquilibriumWallFunctionFvPatchScalarField.H) | `libkabutoWallFunctions.so` | Kim & Choudhury's non-equilibrium wall functions: log law sensitised to the pressure gradient along the wall, production and dissipation in the wall cell averaged over a two-layer profile; first cell in the log layer |
 | [`nut/epsilon/omegaNonEquilibriumSpaldingWallFunction`](src/wallFunctions/nutNonEquilibriumSpaldingWallFunction/nutNonEquilibriumSpaldingWallFunctionFvPatchScalarField.H) | `libkabutoWallFunctions.so` | y⁺-insensitive version: Spalding's law with the same pressure-gradient correction, production from the Spalding profile under the local total stress; first cell anywhere from y⁺ ≈ 1 to the log layer |
 | [`twoLayerEpsilon`](src/wallFunctions/twoLayerEpsilon/twoLayerEpsilon.H) | `libkabutoWallFunctions.so` | fvConstraint: Wolfstein's two-layer ε and ν_t in the viscosity-affected cells (Re_y < 200), which ε models need to be y⁺-insensitive |
+| [`wallCellKOmega`](src/wallFunctions/wallCellKOmega/wallCellKOmega.H) | `libkabutoWallFunctions.so` | fvConstraint for k-ω SST: k and ω of the wall cells whose centre lies at y⁺ 3 to 30 held at the model's own near-wall profile, where wall functions over-predict friction and heat transfer; with `nutUSpaldingWallFunction` |
 | [`sigma`](src/momentumTransportModels/LES/sigma/sigma.H) | `libkabutoMomentumTransportModels.so` | Nicoud et al.'s σ subgrid-scale model (2011): eddy viscosity from the singular values of the velocity gradient; zero in pure shear and, unlike WALE, in solid-body rotation (vortex cores, swirl); y³ at walls without damping; incompressible and compressible |
 | [`nutSpaldingLESWallFunction`](src/wallFunctions/nutSpaldingLESWallFunction/nutSpaldingLESWallFunctionFvPatchScalarField.H) | `libkabutoWallFunctions.so` | Wall-stress model for wall-modelled LES: Spalding's law fed with the velocity of a cell layer away from the wall and / or filtered in time, the remedies for the log-layer mismatch (default: wall cell, filtered in time with an automatic time scale) |
 | [`wallModelledNut`](src/wallFunctions/wallModelledNut/wallModelledNut.H) | `libkabutoWallFunctions.so` | fvConstraint: optional floor of the eddy viscosity in the wall-modelled layer at the viscosity of Spalding's law (`nutFloor yes` of `nutSpaldingLESWallFunction`) |
@@ -191,6 +192,29 @@ References: Kim & Choudhury (1995), ASME FED 217; the form of the Fluent theory 
 Spalding (1961), J. Appl. Mech. 28, 455. Kader (1981), Int. J. Heat Mass Transfer 24, 1541.
 Popovac & Hanjalić (2007), Flow Turbul. Combust. 78, 177. Wolfshtein (1969), Int. J. Heat
 Mass Transfer 12, 301.
+
+### wallCellKOmega
+
+With k-ω SST and wall functions, a first cell centre in the buffer layer gives too much turbulence in the wall cell and
+with it too much friction and heat transfer. `wallCellKOmega` holds k and ω of those cells (y⁺ 3 to 30) at the values the
+model itself has there on a fine grid (after Kalitzin et al. 2005; the table is this library's own, from two channels at
+Re_τ 290 and 1200), with the friction velocity taken cell by cell from the wall shear stress. Outside that band the cells
+are left to the wall functions.
+
+`tutorials/wallCellKOmega/channelBuffer/Allrun`: a plane channel at Re_τ 1864 by Dean's correlation, above the table's two;
+Re_τ against the same model's with the first cell at y⁺ = 1 (1800):
+
+| first cell centre at y⁺ | 6 | 10 | 20 |
+|---|---|---|---|
+| wall functions alone | +17.5 % | +14.1 % | +5.0 % |
+| with `wallCellKOmega` | −1.9 % | −1.5 % | −1.8 % |
+
+The wall function for ν_t must take the velocity (`nutUSpaldingWallFunction`). `nutkWallFunction` takes the wall cell's k for
+that of a log layer; with k held the friction came out 11 % low at y⁺ 10 and 26 % at y⁺ 20, so the constraint refuses it.
+The table is a fully developed channel's: behind a reattachment the friction comes out low (4 to 11 % in a 2D
+backward-facing step at 20 step heights behind the step). `Test-wallCellKOmega` checks the table and its interpolation.
+
+Reference: Kalitzin, Medic, Iaccarino & Durbin (2005), J. Comput. Phys. 204, 265.
 
 ### nutSpaldingLESWallFunction
 

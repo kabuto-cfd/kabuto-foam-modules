@@ -25,4 +25,5 @@ wmake $targetType src/solverModules/diffusionExchange
 # Tests (not installed anywhere but $FOAM_USER_APPBIN)
 wmake test/realizableR
 wmake test/wallLaw
+wmake test/wallCellKOmega
 wmake test/sigma
