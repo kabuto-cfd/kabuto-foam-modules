@@ -22,6 +22,7 @@ License
 
 #include "wallCellKOmega.H"
 #include "momentumTransportModel.H"
+#include "nutkWallFunctionFvPatchScalarField.H"
 #include "wallFvPatch.H"
 #include "fvMatrix.H"
 #include "volFields.H"
@@ -76,6 +77,28 @@ void Foam::fv::wallCellKOmega::readCoeffs(const dictionary& dict)
 }
 
 
+void Foam::fv::wallCellKOmega::checkNut(const volScalarField& nut) const
+{
+    forAll(nut.boundaryField(), patchi)
+    {
+        const fvPatchScalarField& nutp = nut.boundaryField()[patchi];
+
+        if (isA<nutkWallFunctionFvPatchScalarField>(nutp))
+        {
+            FatalErrorInFunction
+                << "patch " << nutp.patch().name() << " has " << nutp.type()
+                << " for " << nut.name() << ", which takes the wall cell's k"
+                << " for that of a log layer; " << typeName << " holds k at"
+                << " its lower near-wall value and the wall shear stress would"
+                << " come out too low." << nl
+                << "Use nutUSpaldingWallFunction." << exit(FatalError);
+        }
+    }
+
+    checked_ = true;
+}
+
+
 void Foam::fv::wallCellKOmega::cellValues
 (
     labelList& cells,
@@ -85,6 +108,11 @@ void Foam::fv::wallCellKOmega::cellValues
 {
     const momentumTransportModel& mtm =
         mesh().lookupType<momentumTransportModel>();
+    if (!checked_)
+    {
+        checkNut(mtm.nut()());
+    }
+
     const volVectorField& U = mtm.U();
     const volScalarField::Boundary& yb = mtm.yb();
 
@@ -172,7 +200,8 @@ Foam::fv::wallCellKOmega::wallCellKOmega
     const dictionary& dict
 )
 :
-    fvConstraint(name, modelType, mesh, dict)
+    fvConstraint(name, modelType, mesh, dict),
+    checked_(false)
 {
     readCoeffs(coeffs(dict));
 }

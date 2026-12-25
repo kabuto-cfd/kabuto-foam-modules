@@ -75,8 +75,12 @@ Usage
         yPlusMax    30;
     }
     \endverbatim
-    For kOmegaSST with nutUSpaldingWallFunction (or nutkWallFunction),
-    kqRWallFunction and omegaWallFunction on the walls.
+    For kOmegaSST with nutUSpaldingWallFunction, kqRWallFunction and
+    omegaWallFunction on the walls. Not with nutkWallFunction or a wall
+    function derived from it, which the constraint refuses: they take the wall
+    cell's k for that of a log layer, and k held at the model's own near-wall
+    value is lower; in a channel (tutorials/wallCellKOmega/channelBuffer) the
+    friction came out 11 % low at y+ 10 and 26 % at y+ 20.
 
 SourceFiles
     wallCellKOmega.C
@@ -89,6 +93,7 @@ SourceFiles
 #include "fvConstraint.H"
 #include "scalarField.H"
 #include "labelList.H"
+#include "volFieldsFwd.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -112,11 +117,17 @@ class wallCellKOmega
         scalar yPlusMin_;
         scalar yPlusMax_;
 
+        //- Have the walls' nut conditions been looked at?
+        mutable bool checked_;
+
 
     // Private Member Functions
 
         //- Read the coefficients
         void readCoeffs(const dictionary& dict);
+
+        //- Stop if a wall's nut takes the wall cell's k (nutkWallFunction)
+        void checkNut(const volScalarField& nut) const;
 
         //- The wall cells whose y+ lies in the band, with their k and omega
         void cellValues
