@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 Kabuto CFD. GPL-3.0-or-later
+"""check_wheel.py <wheel> <version> <commit> [--final]: what has to be in the wheel before it may go to PyPI, where a file can never be
+replaced: the name and the size PyPI takes, the full texts of both licences, whose work it is, and where its source is.
+--final, for the wheel that is uploaded: its page no longer calls itself a draft."""
+import re
+import sys
+import zipfile
+from pathlib import Path
+
+LIMIT = 100_000_000   # PyPI's for one file (it says 100 MB)
+
+
+def main():
+    wheel, version, commit = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+    wrong = []
+
+    def ask(ok, what):
+        print(("ok     " if ok else "WRONG  ") + what)
+        if not ok:
+            wrong.append(what)
+
+    ask(wheel.name == f"kabuto_cfd_runtime-{version}-py3-none-manylinux_2_38_x86_64.whl", f"the name: {wheel.name}")
+    size = wheel.stat().st_size
+    ask(size < LIMIT, f"the size: {size / 1e6:.1f} MB")
+    with zipfile.ZipFile(wheel) as z:
+        ask(z.testzip() is None, "the archive can be read")
+        names = set(z.namelist())
+        ask(len(names) == len(z.namelist()), "no file twice")
+
+        def text(name):
+            return z.read(name).decode("utf-8", "replace") if name in names else ""
+
+        root = "kabuto_runtime/openfoam/"
+        gpl = text(root + "COPYING")
+        ask("Version 3, 29 June 2007" in gpl and "END OF TERMS AND CONDITIONS" in gpl, "the text of the GPL, version 3")
+        cecill = text(root + "scotch-CeCILL-C_V1-en.txt")
+        ask("Article 13" in cecill and len(cecill) > 15000, "the text of CeCILL-C, not a pointer to it")
+        sources = text(root + "SOURCES.txt")
+        ask("A modified work" in sources and re.search(r"by Kabuto CFD on 20\d\d-\d\d-\d\d", sources), "said to be a modified work, with a date")
+        ask(re.fullmatch(r"[0-9a-f]{40}", commit) and f"/tree/{commit}" in sources, f"the commit it was built from: {commit}")
+        ask("OpenFOAM-14-20261008-source.tar.gz" in sources, "where OpenFOAM's source is")
+        ask("Scotch" in sources and "CeCILL-C" in sources, "where Scotch's source is")
+        meta = text(f"kabuto_cfd_runtime-{version}.dist-info/METADATA")
+        ask(f"\nVersion: {version}\n" in meta, f"the version: {version}")
+        ask("not approved or endorsed by OpenCFD Limited" in meta, "OpenCFD's disclaimer on the page")
+        if "--final" in sys.argv[4:]:
+            ask("draft" not in meta and "nothing published" not in meta, "the page does not call itself a draft")
+        addons = sorted(n.rsplit("/", 1)[1] for n in names if re.search(r"/libkabuto\w+\.so$", n))
+        ask(len(addons) == 5, f"the add-on libraries: {', '.join(addons)}")
+    if wrong:
+        sys.exit(f"{len(wrong)} wrong: nothing may be uploaded")
+
+
+if __name__ == "__main__":
+    main()
