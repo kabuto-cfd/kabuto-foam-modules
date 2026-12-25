@@ -31,5 +31,5 @@ GNU General Public License, version 3 or later (`openfoam/COPYING` in the packag
 beside the release `openfoam14-runtime-20261008` of https://github.com/kabuto-cfd/kabuto-foam-modules
 (`OpenFOAM-14-20261008-source.tar.gz`); that repository is the source of the add-on libraries, the wrappers and this package's
 build script. `openfoam/SOURCES.txt` in the package names both, with the commit the add-on libraries were built from. Scotch, which divides a mesh among processes, is under the CeCILL-C licence
-(`openfoam/scotch-LICENSE_en.txt`); its source is in the folder `thirdparty` of `openfoam14-20261008-ubuntu24.04-amd64.tar.xz`
+(`openfoam/scotch-CeCILL-C_V1-en.txt`); its source is in the folder `thirdparty` of `openfoam14-20261008-ubuntu24.04-amd64.tar.xz`
 beside the same release.

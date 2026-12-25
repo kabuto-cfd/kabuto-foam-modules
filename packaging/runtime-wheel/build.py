@@ -101,16 +101,18 @@ def main():
         for f in ("configDict", "cellModels"):
             add(f"kabuto_runtime/openfoam/etc/{f}", (a.openfoam / "etc" / f).read_bytes())
         add("kabuto_runtime/openfoam/COPYING", (a.openfoam / "COPYING").read_bytes())
-        for f in ("LICENSE_en.txt",):
-            for src in a.openfoam.glob(f"thirdparty/scotch_*/{f}"):
-                add(f"kabuto_runtime/openfoam/scotch-{f}", src.read_bytes())
+        for f in ("LICENSE_en.txt", "doc/CeCILL-C_V1-en.txt"):  # the first only points to the second, the licence's text
+            found = list(a.openfoam.glob(f"thirdparty/scotch_*/{f}"))
+            if len(found) != 1:
+                sys.exit(f"thirdparty/scotch_*/{f}: {len(found)} found, one is needed (Scotch's licence goes with it)")
+            add(f"kabuto_runtime/openfoam/scotch-{Path(f).name}", found[0].read_bytes())
         home = "https://github.com/kabuto-cfd/kabuto-foam-modules"
         release = f"{home}/releases/tag/openfoam14-runtime-{a.package}"
         scotch = ", ".join(sorted(d.name.replace("scotch_", "Scotch ") for d in a.openfoam.glob("thirdparty/scotch_*")))
         sources = (f"A modified work: a part of OpenFOAM-14, chosen and packed again by Kabuto CFD on {datetime.date.today()}, with add-on libraries\n"
                    f"and wrappers. The files of OpenFOAM-14 are the OpenFOAM Foundation's package {a.package} for Ubuntu 24.04, unchanged.\n"
                    f"Its complete source (OpenFOAM-14-{a.package}-source.tar.gz):\n  {release}\n"
-                   f"{scotch} (libscotch, libptscotch, CeCILL-C): its complete source is in the folder thirdparty of\n"
+                   f"{scotch} ({', '.join(sorted(n for n in libs if n.startswith('libscotch') and n != 'libscotchDecomp.so'))}; CeCILL-C): its complete source is in the folder thirdparty of\n"
                    f"openfoam14-{a.package}-ubuntu24.04-amd64.tar.xz beside it.\n")
         if mine:
             sources += f"{', '.join(p.name for p in mine)}: built from\n  {home}/tree/{a.modules_commit}\n"
@@ -119,7 +121,7 @@ def main():
         add(f"{info}/METADATA", (
             f"Metadata-Version: 2.1\nName: {a.name}\nVersion: {a.version}\n"
             "Summary: The flow solvers a Kabuto Meshing case runs, ready to install; from OpenFOAM-14, not approved or endorsed by its makers\n"
-            "Author: Kabuto CFD\nLicense: GPL-3.0-or-later\n"
+            "Author: Kabuto CFD\nLicense: GPL-3.0-or-later AND CECILL-C\n"
             "Classifier: License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)\n"
             "Classifier: Operating System :: POSIX :: Linux\nClassifier: Topic :: Scientific/Engineering :: Physics\n"
             "Project-URL: Source, https://github.com/kabuto-cfd/kabuto-foam-modules\n"
