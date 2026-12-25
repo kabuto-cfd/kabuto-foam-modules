@@ -8,6 +8,7 @@ repository, whose commit is written into the wheel (SOURCES.txt). Every file is 
 Standard library only (and `readelf`)."""
 import argparse
 import base64
+import datetime
 import hashlib
 import re
 import subprocess
@@ -104,8 +105,13 @@ def main():
             for src in a.openfoam.glob(f"thirdparty/scotch_*/{f}"):
                 add(f"kabuto_runtime/openfoam/scotch-{f}", src.read_bytes())
         home = "https://github.com/kabuto-cfd/kabuto-foam-modules"
-        sources = (f"OpenFOAM-14, the OpenFOAM Foundation's package {a.package} for Ubuntu 24.04, unchanged. Its complete source:\n"
-                   f"  {home}/releases/tag/openfoam14-runtime-{a.package}\n")
+        release = f"{home}/releases/tag/openfoam14-runtime-{a.package}"
+        scotch = ", ".join(sorted(d.name.replace("scotch_", "Scotch ") for d in a.openfoam.glob("thirdparty/scotch_*")))
+        sources = (f"A modified work: a part of OpenFOAM-14, chosen and packed again by Kabuto CFD on {datetime.date.today()}, with add-on libraries\n"
+                   f"and wrappers. The files of OpenFOAM-14 are the OpenFOAM Foundation's package {a.package} for Ubuntu 24.04, unchanged.\n"
+                   f"Its complete source (OpenFOAM-14-{a.package}-source.tar.gz):\n  {release}\n"
+                   f"{scotch} (libscotch, libptscotch, CeCILL-C): its complete source is in the folder thirdparty of\n"
+                   f"openfoam14-{a.package}-ubuntu24.04-amd64.tar.xz beside it.\n")
         if mine:
             sources += f"{', '.join(p.name for p in mine)}: built from\n  {home}/tree/{a.modules_commit}\n"
         add("kabuto_runtime/openfoam/SOURCES.txt", sources.encode())

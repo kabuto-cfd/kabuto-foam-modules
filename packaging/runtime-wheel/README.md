@@ -18,8 +18,9 @@ variables without which Open MPI's `mpirun` refuses to start.
 
 ## Whose work this is
 
-The programs and libraries are the OpenFOAM Foundation's, its package 20261008 for Ubuntu 24.04, every file unchanged: this
-package leaves files out and adds the wrappers that set the environment.
+This is a modified work: a part of OpenFOAM-14, chosen and packed again by Kabuto CFD. The programs and libraries are the
+OpenFOAM Foundation's, its package 20261008 for Ubuntu 24.04, every file unchanged; this package leaves files out, and adds
+the wrappers that set the environment and Kabuto CFD's libraries. The date is in `openfoam/SOURCES.txt`.
 
 This offering is not approved or endorsed by OpenCFD Limited, producer and distributor of the OpenFOAM software via
 www.openfoam.com, and owner of the OPENFOAM® and OpenCFD® trade marks. Nor is it by the OpenFOAM Foundation.
@@ -30,4 +31,5 @@ GNU General Public License, version 3 or later (`openfoam/COPYING` in the packag
 beside the release `openfoam14-runtime-20261008` of https://github.com/kabuto-cfd/kabuto-foam-modules
 (`OpenFOAM-14-20261008-source.tar.gz`); that repository is the source of the add-on libraries, the wrappers and this package's
 build script. `openfoam/SOURCES.txt` in the package names both, with the commit the add-on libraries were built from. Scotch, which divides a mesh among processes, is under the CeCILL-C licence
-(`openfoam/scotch-LICENSE_en.txt`).
+(`openfoam/scotch-LICENSE_en.txt`); its source is in the folder `thirdparty` of `openfoam14-20261008-ubuntu24.04-amd64.tar.xz`
+beside the same release.
