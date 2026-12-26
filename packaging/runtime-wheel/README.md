@@ -6,6 +6,8 @@ The flow solvers that a case written by Kabuto Meshing runs, as one Python packa
     eval "$(kabuto-runtime-env)"
     ./run.sh 2
 
+Not on PyPI yet: until this line is gone, a package of that name there is not ours.
+
 It holds ten programs of OPENFOAM® version 14 as the OpenFOAM Foundation publishes it (`foamRun`, `foamMultiRun`,
 `decomposePar`, `reconstructPar`, `potentialFoam`, `checkMesh`, `foamDictionary`, `foamPostProcess`, `splitMeshRegions`,
 `createZones`), the libraries they load, and Kabuto CFD's add-on libraries (kabuto-foam-modules). Linux on x86-64 with glibc

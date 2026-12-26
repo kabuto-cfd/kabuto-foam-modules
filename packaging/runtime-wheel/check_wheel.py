@@ -66,7 +66,7 @@ def main():
                 foreign.append(n)
         ask(not foreign, "every program and library is OpenFOAM-14's or Scotch's own file, or an add-on" + (f", but {', '.join(foreign)}" if foreign else ""))
         if "--final" in sys.argv[5:]:
-            ask("draft" not in meta and "nothing published" not in meta, "the page does not call itself a draft")
+            ask("draft" not in meta and "Not on PyPI yet" not in meta, "the page does not call itself a draft, or not on PyPI yet")
         addons = sorted(n.rsplit("/", 1)[1] for n in names if re.search(r"/libkabuto\w+\.so$", n))
         ask(len(addons) == 5, f"the add-on libraries: {', '.join(addons)}")
     if wrong:
