@@ -5,6 +5,7 @@
 # 100 iterations on 2 processes. Needs the environment of OpenFOAM-14 and this repository's libraries (Allwmake).
 set -euo pipefail
 out="$(realpath -m "${1:?the archive to write}")"
+mkdir -p "$(dirname "$out")"
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 cp -r "$here/../../tutorials/wallFunctions/pitzDailySteady" "$tmp/step"
