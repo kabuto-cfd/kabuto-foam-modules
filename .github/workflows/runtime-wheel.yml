@@ -1,0 +1,146 @@
+name: Runtime wheel
+
+# Builds kabuto-cfd-runtime (packaging/runtime-wheel), tries it in bare containers and, only when asked to, puts it on PyPI.
+# Started by hand only, never by a push or a tag. The build takes OpenFOAM-14 from this repository's own release, by its
+# SHA-256, and builds the add-on libraries from the commit it runs on, which is written into the wheel. The job that uploads
+# builds nothing: it hands on the file the other two made and tried, and only it can ask for PyPI's token.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version, for example 14.20261008.1"
+        required: true
+        type: string
+      upload:
+        description: "Upload to PyPI (off: only build and try). A version on PyPI cannot be replaced."
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: runtime-wheel
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+      PACKAGE: openfoam14-20261008-ubuntu24.04-amd64.tar.xz
+      SHA256: b88cfd16f3a60c2c940d462b9a1d6c4c90ddb9545a466b559dbd80d2f0036300
+    steps:
+      - name: The version's form
+        run: |
+          [[ "$VERSION" =~ ^14\.20261008\.[0-9]+$ ]] || { echo "::error::a version is 14.20261008.<number>"; exit 1; }
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
+        with:
+          persist-credentials: false
+
+      - name: Tests of the wrappers (without OpenFOAM's environment)
+        run: python3 packaging/runtime-wheel/test_runtime.py
+
+      - name: OpenFOAM-14, from this repository's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download openfoam14-runtime-20261008 -R "$GITHUB_REPOSITORY" -p "$PACKAGE" -D "$RUNNER_TEMP"
+          echo "$SHA256  $RUNNER_TEMP/$PACKAGE" | sha256sum -c
+          sudo tar -C /opt -xJf "$RUNNER_TEMP/$PACKAGE"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends g++ make flex libopenmpi-dev openmpi-bin zlib1g-dev > /dev/null
+
+      - name: The add-on libraries
+        shell: bash
+        run: |
+          set +e; source /opt/openfoam14/etc/bashrc; set -e
+          ./Allwmake -j 2>&1 | tee log.Allwmake
+          ! grep -E "error|Error" log.Allwmake
+          Test-realizableR; Test-wallLaw; Test-sigma
+
+      - name: The wheel
+        shell: bash
+        run: |
+          set +e; source /opt/openfoam14/etc/bashrc; set -e
+          cd packaging/runtime-wheel
+          python3 build.py --modules "$FOAM_USER_LIBBIN" --modules-commit "$GITHUB_SHA" --version "$VERSION" --out "$RUNNER_TEMP/dist"
+          python3 check_wheel.py "$RUNNER_TEMP"/dist/*.whl "$VERSION" "$GITHUB_SHA" /opt/openfoam14 ${{ inputs.upload && '--final' || '' }}
+          pipx run --spec twine==6.2.0 twine check --strict "$RUNNER_TEMP"/dist/*.whl
+          sha256sum "$RUNNER_TEMP"/dist/*.whl | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: A case and its answer from the whole of OpenFOAM-14
+        shell: bash
+        run: |
+          set +e; source /opt/openfoam14/etc/bashrc; set -e
+          packaging/runtime-wheel/make_trial.sh "$RUNNER_TEMP/trial/trial.tar.gz"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        with:
+          name: wheel
+          path: ${{ runner.temp }}/dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        with:
+          name: trial
+          path: ${{ runner.temp }}/trial/trial.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  try:
+    name: Try on ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "debian:13"]
+    steps:
+      - name: Python, and nothing else
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends python3 python3-venv ca-certificates > /dev/null
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          name: wheel
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          name: trial
+          path: trial
+      - name: Install it, run the case, compare the fields
+        shell: bash
+        run: packaging/runtime-wheel/try_wheel.sh dist/*.whl trial/trial.tar.gz
+
+  publish:
+    name: Upload to PyPI
+    needs: [build, try]
+    if: inputs.upload && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi   # waits for the owner's approval
+    permissions:
+      id-token: write   # PyPI's trusted publishing: a token of 15 minutes, no password kept anywhere
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          name: wheel
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086   # v1.14.3
+        with:
+          packages-dir: dist
+          print-hash: true
