@@ -71,7 +71,7 @@ jobs:
           set +e; source /opt/openfoam14/etc/bashrc; set -e
           cd packaging/runtime-wheel
           python3 build.py --modules "$FOAM_USER_LIBBIN" --modules-commit "$GITHUB_SHA" --version "$VERSION" --out "$RUNNER_TEMP/dist"
-          python3 check_wheel.py "$RUNNER_TEMP"/dist/*.whl "$VERSION" "$GITHUB_SHA" ${{ inputs.upload && '--final' || '' }}
+          python3 check_wheel.py "$RUNNER_TEMP"/dist/*.whl "$VERSION" "$GITHUB_SHA" /opt/openfoam14 ${{ inputs.upload && '--final' || '' }}
           pipx run --spec twine==6.2.0 twine check --strict "$RUNNER_TEMP"/dist/*.whl
           sha256sum "$RUNNER_TEMP"/dist/*.whl | tee -a "$GITHUB_STEP_SUMMARY"
 

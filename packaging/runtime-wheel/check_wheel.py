@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Kabuto CFD. GPL-3.0-or-later
-"""check_wheel.py <wheel> <version> <commit> [--final]: what has to be in the wheel before it may go to PyPI, where a file can never be
-replaced: the name and the size PyPI takes, the full texts of both licences, whose work it is, and where its source is.
+"""check_wheel.py <wheel> <version> <commit> <openfoam14 folder> [--final]: what has to be in the wheel before it may go to PyPI, where a file can never be
+replaced: the name and the size PyPI takes, the full texts of both licences, whose work it is, and where its source is. And what must not be
+in it: a program or library that is neither OpenFOAM-14's own file, unchanged, nor Scotch's, nor one of this repository's;
+something else would bring a licence of its own.
 --final, for the wheel that is uploaded: its page no longer calls itself a draft."""
 import re
 import sys
@@ -12,7 +14,7 @@ LIMIT = 100_000_000   # PyPI's for one file (it says 100 MB)
 
 
 def main():
-    wheel, version, commit = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+    wheel, version, commit, openfoam = Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4])
     wrong = []
 
     def ask(ok, what):
@@ -44,7 +46,26 @@ def main():
         meta = text(f"kabuto_cfd_runtime-{version}.dist-info/METADATA")
         ask(f"\nVersion: {version}\n" in meta, f"the version: {version}")
         ask("not approved or endorsed by OpenCFD Limited" in meta, "OpenCFD's disclaimer on the page")
-        if "--final" in sys.argv[4:]:
+        own = {}   # OpenFOAM-14's programs and libraries, and Scotch's: the files by their names
+        for f in openfoam.glob("platforms/*/**/*"):
+            if f.is_file() and f.parent.name != "obj":
+                own.setdefault(f.name, []).append(f)
+        for f in openfoam.glob("thirdparty/platforms/*/**/libscotch*"):
+            if f.is_file():
+                own.setdefault(f.name, []).append(f)
+        info = f"kabuto_cfd_runtime-{version}.dist-info/"
+        foreign = sorted(n for n in names if not n.startswith(("kabuto_runtime/", info)))
+        for n in sorted(names):
+            data = z.read(n)
+            if data[:4] != b"\x7fELF" and not re.search(r"\.(so|a)(\.|$)", n):
+                continue
+            last = n.rsplit("/", 1)[1]
+            if n.startswith(root + "lib/") and re.fullmatch(r"libkabuto\w+\.so", last):
+                continue
+            if not (n.startswith(root) and any(f.read_bytes() == data for f in own.get(last, []))):
+                foreign.append(n)
+        ask(not foreign, "every program and library is OpenFOAM-14's or Scotch's own file, or an add-on" + (f", but {', '.join(foreign)}" if foreign else ""))
+        if "--final" in sys.argv[5:]:
             ask("draft" not in meta and "nothing published" not in meta, "the page does not call itself a draft")
         addons = sorted(n.rsplit("/", 1)[1] for n in names if re.search(r"/libkabuto\w+\.so$", n))
         ask(len(addons) == 5, f"the add-on libraries: {', '.join(addons)}")
