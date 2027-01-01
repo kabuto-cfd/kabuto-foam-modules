@@ -69,6 +69,13 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
         rcCell[c] = fRho[fc]*fCp[fc];
     }
     kappaEff_.correctBoundaryConditions();
+    rhoC_.correctBoundaryConditions();
+
+    if (!rhoCInitialised_)
+    {
+        rhoC_.oldTimeRef() = rhoC_;
+        rhoCInitialised_ = true;
+    }
 
     // Boundary patch kappaEff_ and kappaFace_ default values
     // (solid external boundary faces project orthotropic K onto boundary n)

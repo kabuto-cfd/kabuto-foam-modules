@@ -126,6 +126,7 @@ SourceFiles
 #include "solver.H"
 #include "volFields.H"
 #include "surfaceFields.H"
+#include "Function1.H"
 #include "radiationModel.H"
 #include "monolithicThermophysicalTransport.H"
 
@@ -216,6 +217,15 @@ class monolithicEnergy
             scalar Rc;
         };
 
+        //- Per-zone time-varying volumetric or total power heat source
+        struct ZoneHeatSource
+        {
+            label zoneID;
+            scalar Vtot;
+            bool isTotalPower;
+            autoPtr<Function1<scalar>> func;
+        };
+
 
     // Private Data
 
@@ -250,6 +260,7 @@ class monolithicEnergy
         autoPtr<radiationModel> radiationPtr_;
         bool radiationChecked_;
         bool radiationActive_;
+        bool rhoCInitialised_;
         scalarField qrIface_;
 
         boolList isSolid_;
@@ -258,6 +269,7 @@ class monolithicEnergy
         labelList solidZoneTag_;
         wordList solidZoneNames_;
         bool hasAnisoSolid_;
+        PtrList<ZoneHeatSource> heatSources_;
 
         bool addressingReady_;
         label fluidInterfacePatchID_;
@@ -304,6 +316,9 @@ class monolithicEnergy
 
         //- Run radiationModel::correct() and map volumetric/interface qr terms
         void updateRadiation();
+
+        //- Evaluate time-varying Function1 heat sources Q(t)/q(t) into qVol_
+        void updateHeatSources();
 
         //- Refresh kappaEff_, kappaFace_, phi_, phiCp_, and Sfluid_
         void updateCoefficients();

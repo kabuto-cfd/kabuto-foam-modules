@@ -341,6 +341,7 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     radiationPtr_(nullptr),
     radiationChecked_(false),
     radiationActive_(false),
+    rhoCInitialised_(false),
 
     isSolid_(mesh.nCells(), false),
     kappaSolidVec_(mesh.nCells(), vector(10, 10, 10)),
@@ -383,8 +384,8 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
         }
     }
 
-    scalarField& qCells = qVol_.primitiveFieldRef();
     const scalarField& V = mesh.V().primitiveField();
+    DynamicList<ZoneHeatSource*> srcList;
 
     if (solidProperties_.found("zones"))
     {
@@ -418,34 +419,46 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
 
             if (zDict.found("Q"))
             {
-                const scalar Q = zDict.lookup<scalar>("Q");
-                const scalar qDensity = Q/max(Vtot, vSmall);
-                if (zoneID != -1)
-                {
-                    const labelList& cells = mesh.cellZones()[zoneID];
-                    forAll(cells, i)
-                    {
-                        qCells[cells[i]] += qDensity;
-                    }
-                }
+                ZoneHeatSource* src = new ZoneHeatSource();
+                src->zoneID = zoneID;
+                src->Vtot = Vtot;
+                src->isTotalPower = true;
+                src->func =
+                    Function1<scalar>::New
+                    (
+                        "Q",
+                        runTime.userUnits(),
+                        dimPower,
+                        zDict
+                    );
+                const scalar Q0 = src->func->value(runTime.value());
+                const scalar q0 = Q0/max(Vtot, vSmall);
+                srcList.append(src);
+
                 Info<< typeName << ": zone '" << zName
-                    << "' Kappa=" << zKappaVec << " W/mK, Q=" << Q
-                    << " W (V=" << Vtot << " m^3, q=" << qDensity
+                    << "' Kappa=" << zKappaVec << " W/mK, Q(t0)=" << Q0
+                    << " W (V=" << Vtot << " m^3, q=" << q0
                     << " W/m^3)" << endl;
             }
             else if (zDict.found("q"))
             {
-                const scalar qDensity = zDict.lookup<scalar>("q");
-                if (zoneID != -1)
-                {
-                    const labelList& cells = mesh.cellZones()[zoneID];
-                    forAll(cells, i)
-                    {
-                        qCells[cells[i]] += qDensity;
-                    }
-                }
+                ZoneHeatSource* src = new ZoneHeatSource();
+                src->zoneID = zoneID;
+                src->Vtot = Vtot;
+                src->isTotalPower = false;
+                src->func =
+                    Function1<scalar>::New
+                    (
+                        "q",
+                        runTime.userUnits(),
+                        dimPower/dimVolume,
+                        zDict
+                    );
+                const scalar q0 = src->func->value(runTime.value());
+                srcList.append(src);
+
                 Info<< typeName << ": zone '" << zName
-                    << "' Kappa=" << zKappaVec << " W/mK, q=" << qDensity
+                    << "' Kappa=" << zKappaVec << " W/mK, q(t0)=" << q0
                     << " W/m^3" << endl;
             }
             else
@@ -457,13 +470,22 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     }
     solidZoneNames_.transfer(tagNames);
 
+    heatSources_.setSize(srcList.size());
+    forAll(srcList, i)
+    {
+        heatSources_.set(i, srcList[i]);
+    }
+    updateHeatSources();
+
     scalarField& kCell = kappaEff_.primitiveFieldRef();
+    scalarField& rcCell = rhoC_.primitiveFieldRef();
     forAll(isSolid_, c)
     {
         if (isSolid_[c])
         {
             const vector& kv = kappaSolidVec_[c];
             kCell[c] = (kv.x() + kv.y() + kv.z())/3;
+            rcCell[c] = rhoCSolid_[c];
         }
     }
 
@@ -521,9 +543,35 @@ void Foam::solvers::monolithicEnergy::momentumPredictor()
 {}
 
 
+void Foam::solvers::monolithicEnergy::updateHeatSources()
+{
+    scalarField& qCells = qVol_.primitiveFieldRef();
+    qCells = 0;
+
+    const scalar t = runTime.value();
+    forAll(heatSources_, i)
+    {
+        const ZoneHeatSource& src = heatSources_[i];
+        if (src.zoneID == -1)
+        {
+            continue;
+        }
+        const scalar val = src.func->value(t);
+        const scalar qDensity =
+            src.isTotalPower ? val/max(src.Vtot, vSmall) : val;
+        const labelList& cells = mesh.cellZones()[src.zoneID];
+        forAll(cells, ci)
+        {
+            qCells[cells[ci]] += qDensity;
+        }
+    }
+}
+
+
 void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
 {
     initAddressing();
+    updateHeatSources();
     updateCoefficients();
     updateRadiation();
 
