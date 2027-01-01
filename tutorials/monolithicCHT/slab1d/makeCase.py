@@ -5,8 +5,9 @@ import sys
 from pathlib import Path
 
 CASES = {
-    "Al_200": 200.0,
-    "Cu_400": 400.0,
+    "Al_200": {"kappa": 200.0, "aniso": None, "Rc": 0.0},
+    "Cu_400": {"kappa": 400.0, "aniso": None, "Rc": 0.0},
+    "Aniso_PCB_Rc": {"kappa": 0.4, "aniso": (0.4, 20.0, 20.0), "Rc": 5.0e-3},
 }
 
 MU = 1.8e-5
@@ -30,7 +31,16 @@ def header(cls: str, obj: str) -> str:
 def make_case(case_dir: Path, kind: str) -> None:
     if kind not in CASES:
         raise SystemExit(f"Unknown kind: {kind}")
-    kappa_s = CASES[kind]
+    cfg = CASES[kind]
+    kappa_s = cfg["kappa"]
+    aniso = cfg["aniso"]
+    rc = cfg["Rc"]
+    k_entry = f"Kappa   ({aniso[0]:g} {aniso[1]:g} {aniso[2]:g});" if aniso else f"kappa   {kappa_s:g};"
+    rc_block = (
+        f"zonePairContactResistance\n{{\n    solid_fluid {{ zoneA solid; zoneB fluid; Rc {rc:g}; }}\n}}\n"
+        if rc > 0.0
+        else ""
+    )
 
     if case_dir.exists():
         shutil.rmtree(case_dir)
@@ -207,13 +217,13 @@ default
 {{
     rho     2700;
     Cv      900;
-    kappa   {kappa_s};
+    {k_entry}
 }}
 zones
 {{
-    solid   {{ kappa {kappa_s}; }}
+    solid   {{ {k_entry} }}
 }}
-""",
+{rc_block}""",
         "constant/fluid/physicalProperties": header("dictionary", "physicalProperties") + f"""
 thermoType
 {{

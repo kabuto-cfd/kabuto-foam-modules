@@ -8,7 +8,7 @@ rm -rf cases results.txt
 mkdir -p cases
 status=0
 
-for kind in Al_200 Cu_400
+for kind in Al_200 Cu_400 Aniso_PCB_Rc
 do
     d="cases/$kind"
     python3 makeCase.py "$d" "$kind"

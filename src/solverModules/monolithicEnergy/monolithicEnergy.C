@@ -66,7 +66,6 @@ Foam::labelList readGlobalLabelList(const Foam::fileName& filePath)
     Foam::token tok(is);
     if (tok.isWord() && tok.wordToken() == "FoamFile")
     {
-        // Consume balanced { ... } of FoamFile header only
         Foam::token brace(is);
         if
         (
@@ -101,6 +100,63 @@ Foam::labelList readGlobalLabelList(const Foam::fileName& filePath)
     }
     Foam::labelList list(is);
     return list;
+}
+
+
+// Read either orthotropic `Kappa (kx ky kz)` or isotropic `kappa k` from a dict
+Foam::vector readKappaVector
+(
+    const Foam::dictionary& dict,
+    const Foam::vector& fallback,
+    bool& isAniso
+)
+{
+    if (dict.found("Kappa"))
+    {
+        const Foam::vector kv(dict.lookup<Foam::vector>("Kappa"));
+        if
+        (
+            Foam::mag(kv.x() - kv.y()) > 1e-12*Foam::max(Foam::mag(kv.x()), 1.0)
+         || Foam::mag(kv.x() - kv.z()) > 1e-12*Foam::max(Foam::mag(kv.x()), 1.0)
+        )
+        {
+            isAniso = true;
+        }
+        return kv;
+    }
+    if (dict.found("kappa"))
+    {
+        const Foam::scalar k(dict.lookup<Foam::scalar>("kappa"));
+        return Foam::vector(k, k, k);
+    }
+    return fallback;
+}
+
+
+inline Foam::scalar normalKappa(const Foam::vector& kv, const Foam::vector& nf)
+{
+    return Foam::monolithicCHT::normalConductivity
+    (
+        kv.x(), kv.y(), kv.z(),
+        nf.x(), nf.y(), nf.z()
+    );
+}
+
+
+inline Foam::vector tangentialKappaVec
+(
+    const Foam::vector& kv,
+    const Foam::vector& nf
+)
+{
+    double tx = 0.0, ty = 0.0, tz = 0.0;
+    Foam::monolithicCHT::anisoTangentialVector
+    (
+        kv.x(), kv.y(), kv.z(),
+        nf.x(), nf.y(), nf.z(),
+        tx, ty, tz
+    );
+    return Foam::vector(tx, ty, tz);
 }
 
 } // End anonymous namespace
@@ -255,8 +311,6 @@ void Foam::solvers::monolithicEnergy::initAddressing()
     }
     else
     {
-        // Parallel run: compose global region addressing with local proc
-        // addressing
         const fileName globalMeshDir
         (
             runTime.rootPath()/runTime.globalCaseName()/runTime.constant()
@@ -330,7 +384,6 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             globalToLocalFullCell.insert(fullCellProcAddr[lc], lc);
         }
 
-        // Signed 1-based local full face index: +(lf+1) unflipped, -(lf+1) flipped
         Map<label> globalToLocalFullFace(2*fullFaceProcAddr.size());
         forAll(fullFaceProcAddr, lf)
         {
@@ -414,7 +467,6 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             << exit(FatalError);
     }
 
-    // Map full face (internal or processor boundary) -> local face on fluid interface patch
     fullToFluidIface_.setSize(mesh.nFaces(), -1);
     const polyPatch& ifPatch = fluidMesh.poly().boundary()[fluidInterfacePatchID_];
     forAll(ifPatch, lf)
@@ -427,24 +479,125 @@ void Foam::solvers::monolithicEnergy::initAddressing()
         }
     }
 
-    // Precompute internal solid-fluid interface geometry and non-orthogonal mask
+    // Build per-face contact resistance map from faceZones and zone pairs
+    const scalar uniformRc =
+        solidProperties_.lookupOrDefault<scalar>("uniformContactResistance", 0.0);
+
+    scalarField faceZoneRc(mesh.nFaces(), 0.0);
+    if (solidProperties_.found("contactResistance"))
+    {
+        const dictionary& rcDict = solidProperties_.subDict("contactResistance");
+        forAllConstIter(dictionary, rcDict, iter)
+        {
+            const word& fzName = iter().keyword();
+            const scalar rcVal = readScalar(iter().stream());
+            const label fzID = mesh.faceZones().findIndex(fzName);
+            if (fzID != -1)
+            {
+                const labelList& faces = mesh.faceZones()[fzID];
+                forAll(faces, i)
+                {
+                    faceZoneRc[faces[i]] = max(faceZoneRc[faces[i]], rcVal);
+                }
+            }
+            const label nMatched =
+                returnReduce(fzID != -1 ? mesh.faceZones()[fzID].size() : 0, sumOp<label>());
+            Info<< "monolithicEnergy: contactResistance faceZone '" << fzName
+                << "' Rc=" << rcVal << " m^2 K/W (" << nMatched << " faces)"
+                << endl;
+        }
+    }
+
+    // Zone-pair contact resistance lookup helper
+    struct ZonePairRc
+    {
+        label tagA;
+        label tagB;
+        scalar Rc;
+    };
+    DynamicList<ZonePairRc> zonePairRcs;
+    if (solidProperties_.found("zonePairContactResistance"))
+    {
+        const dictionary& zpDict =
+            solidProperties_.subDict("zonePairContactResistance");
+        auto findZoneTag = [&](const word& zName) -> label
+        {
+            if (zName == fluidRegionName_ || zName == "fluid")
+            {
+                return -1;
+            }
+            forAll(solidZoneNames_, i)
+            {
+                if (solidZoneNames_[i] == zName)
+                {
+                    return i;
+                }
+            }
+            return -2;
+        };
+
+        forAllConstIter(dictionary, zpDict, iter)
+        {
+            const dictionary& sub = iter().dict();
+            const word zA(sub.lookup<word>("zoneA"));
+            const word zB(sub.lookup<word>("zoneB"));
+            const scalar rcVal(sub.lookup<scalar>("Rc"));
+            const label tA = findZoneTag(zA);
+            const label tB = findZoneTag(zB);
+            if (tA == -2 || tB == -2)
+            {
+                WarningInFunction
+                    << "zonePairContactResistance entry '" << iter().keyword()
+                    << "' references unknown zone ('" << zA << "', '" << zB
+                    << "'); ignoring." << endl;
+                continue;
+            }
+            zonePairRcs.append(ZonePairRc{tA, tB, rcVal});
+            Info<< "monolithicEnergy: zonePairContactResistance '"
+                << iter().keyword() << "' (" << zA << " <-> " << zB
+                << ") Rc=" << rcVal << " m^2 K/W" << endl;
+        }
+    }
+
+    auto pairRc = [&](const label tagA, const label tagB) -> scalar
+    {
+        scalar r = 0.0;
+        forAll(zonePairRcs, i)
+        {
+            const ZonePairRc& zp = zonePairRcs[i];
+            if
+            (
+                (zp.tagA == tagA && zp.tagB == tagB)
+             || (zp.tagA == tagB && zp.tagB == tagA)
+            )
+            {
+                r = max(r, zp.Rc);
+            }
+        }
+        return r;
+    };
+
+    // Precompute internal interfaces, contact resistances, non-ortho mask, and
+    // anisotropic cross-diffusion vectors
     const labelUList& own = mesh.owner();
     const labelUList& nei = mesh.neighbour();
     const vectorField& C = mesh.C().primitiveField();
     const vectorField& Cf = mesh.Cf().primitiveField();
     const vectorField& Sf = mesh.Sf().primitiveField();
     const scalarField& magSf = mesh.magSf().primitiveField();
-
-    const scalar uniformRc =
-        solidProperties_.lookupOrDefault<scalar>("uniformContactResistance", 0.0);
+    const scalarField& w = mesh.weights().primitiveField();
 
     DynamicList<InterfaceFace> ifaces;
+    DynamicList<SolidContactFace> solidContacts;
+    DynamicList<AnisoCrossFace> anisoCross;
     nonOrthoMask_.setSize(mesh.nInternalFaces(), false);
 
     for (label fi = 0; fi < mesh.nInternalFaces(); ++fi)
     {
         const label o = own[fi];
         const label n = nei[fi];
+        const vector nf = Sf[fi]/max(magSf[fi], vSmall);
+
         if (isSolid_[o] != isSolid_[n])
         {
             InterfaceFace rec;
@@ -454,10 +607,14 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             rec.fluidCelli = rec.fluidIsOwner ? o : n;
             rec.solidCelli = rec.fluidIsOwner ? n : o;
 
-            const vector nf = Sf[fi]/max(magSf[fi], vSmall);
             rec.deltaF = max(mag((Cf[fi] - C[rec.fluidCelli]) & nf), 1e-12);
             rec.deltaS = max(mag((C[rec.solidCelli] - Cf[fi]) & nf), 1e-12);
-            rec.Rc = uniformRc;
+            rec.kappaSNormal = normalKappa(kappaSolidVec_[rec.solidCelli], nf);
+            rec.Rc = max
+            (
+                max(uniformRc, faceZoneRc[fi]),
+                pairRc(solidZoneTag_[o], solidZoneTag_[n])
+            );
 
             if (rec.fluidLocalFacei == -1)
             {
@@ -473,23 +630,52 @@ void Foam::solvers::monolithicEnergy::initAddressing()
                 nonOrthoMask_[fi] = true;
             }
         }
-        else if (isSolid_[o] && isSolid_[n] && interfaceNonOrthoMask_)
+        else if (isSolid_[o] && isSolid_[n])
         {
-            if
+            const scalar ko = normalKappa(kappaSolidVec_[o], nf);
+            const scalar kn = normalKappa(kappaSolidVec_[n], nf);
+            const scalar rc = max
             (
-                monolithicCHT::shouldMaskKappaJump
-                (
-                    kappaSolid_[o],
-                    kappaSolid_[n],
-                    kappaJumpMaskRatio_
-                )
+                faceZoneRc[fi],
+                pairRc(solidZoneTag_[o], solidZoneTag_[n])
+            );
+
+            if (rc > 0.0)
+            {
+                SolidContactFace sc;
+                sc.fullFacei = fi;
+                sc.deltaOwn = max(mag((Cf[fi] - C[o]) & nf), 1e-12);
+                sc.deltaNei = max(mag((C[n] - Cf[fi]) & nf), 1e-12);
+                sc.kappaOwnNormal = ko;
+                sc.kappaNeiNormal = kn;
+                sc.Rc = rc;
+                solidContacts.append(sc);
+                nonOrthoMask_[fi] = true;
+            }
+            else if
+            (
+                interfaceNonOrthoMask_
+             && monolithicCHT::shouldMaskKappaJump(ko, kn, kappaJumpMaskRatio_)
             )
             {
                 nonOrthoMask_[fi] = true;
             }
+
+            if (hasAnisoSolid_ && !nonOrthoMask_[fi])
+            {
+                const vector tOwn = tangentialKappaVec(kappaSolidVec_[o], nf);
+                const vector tNei = tangentialKappaVec(kappaSolidVec_[n], nf);
+                const vector tK = w[fi]*tOwn + (1.0 - w[fi])*tNei;
+                if (mag(tK) > 1e-12)
+                {
+                    anisoCross.append(AnisoCrossFace{fi, tK});
+                }
+            }
         }
     }
     ifaceFaces_.transfer(ifaces);
+    solidContactFaces_.transfer(solidContacts);
+    anisoCrossFaces_.transfer(anisoCross);
 
     // Precompute coupled (processor) boundary solid-fluid & solid-solid faces
     const label nBndFaces = mesh.nFaces() - mesh.nInternalFaces();
@@ -503,11 +689,16 @@ void Foam::solvers::monolithicEnergy::initAddressing()
         boolList neiIsSolid;
         syncTools::swapBoundaryCellList(mesh, isSolid_, neiIsSolid);
 
-        scalarField neiKappaSolid;
-        syncTools::swapBoundaryCellList(mesh, kappaSolid_, neiKappaSolid);
+        vectorField neiKappaVec;
+        syncTools::swapBoundaryCellList(mesh, kappaSolidVec_, neiKappaVec);
+
+        labelList neiZoneTag;
+        syncTools::swapBoundaryCellList(mesh, solidZoneTag_, neiZoneTag);
 
         pointField neiC;
         syncTools::swapBoundaryCellPositions(mesh, C, neiC);
+
+        const surfaceScalarField::Boundary& wBf = mesh.weights().boundaryField();
 
         forAll(mesh.boundary(), pi)
         {
@@ -529,6 +720,7 @@ void Foam::solvers::monolithicEnergy::initAddressing()
                 const label o = fCells[lf];
                 const bool ownSol = isSolid_[o];
                 const bool neiSol = neiIsSolid[bfi];
+                const vector nf = pSf[lf]/max(pMagSf[lf], vSmall);
 
                 if (ownSol != neiSol)
                 {
@@ -542,14 +734,18 @@ void Foam::solvers::monolithicEnergy::initAddressing()
                     rec.fluidLocalFacei =
                         rec.ownerIsFluid ? fullToFluidIface_[fullF] : -1;
 
-                    const vector nf = pSf[lf]/max(pMagSf[lf], vSmall);
                     const scalar dOwn = max(mag((pCf[lf] - C[o]) & nf), 1e-12);
                     const scalar dNei = max(mag((neiC[bfi] - pCf[lf]) & nf), 1e-12);
                     rec.deltaF = rec.ownerIsFluid ? dOwn : dNei;
                     rec.deltaS = rec.ownerIsFluid ? dNei : dOwn;
-                    rec.kappaS =
-                        rec.ownerIsFluid ? neiKappaSolid[bfi] : kappaSolid_[o];
-                    rec.Rc = uniformRc;
+                    const vector kSolidV =
+                        rec.ownerIsFluid ? neiKappaVec[bfi] : kappaSolidVec_[o];
+                    rec.kappaSNormal = normalKappa(kSolidV, nf);
+                    rec.Rc = max
+                    (
+                        max(uniformRc, faceZoneRc[fullF]),
+                        pairRc(solidZoneTag_[o], neiZoneTag[bfi])
+                    );
 
                     if (rec.ownerIsFluid && rec.fluidLocalFacei == -1)
                     {
@@ -568,26 +764,50 @@ void Foam::solvers::monolithicEnergy::initAddressing()
                 }
                 else if (ownSol && neiSol)
                 {
+                    const scalar ko = normalKappa(kappaSolidVec_[o], nf);
+                    const scalar kn = normalKappa(neiKappaVec[bfi], nf);
+                    const scalar rc = max
+                    (
+                        faceZoneRc[fullF],
+                        pairRc(solidZoneTag_[o], neiZoneTag[bfi])
+                    );
+
                     ProcSolidFace srec;
                     srec.patchi = pi;
                     srec.localFacei = lf;
                     srec.ownerCelli = o;
-                    srec.kappaNei = neiKappaSolid[bfi];
-                    procSolids.append(srec);
+                    srec.kappaOwnNormal = ko;
+                    srec.kappaNeiNormal = kn;
+                    srec.deltaOwn = max(mag((pCf[lf] - C[o]) & nf), 1e-12);
+                    srec.deltaNei = max(mag((neiC[bfi] - pCf[lf]) & nf), 1e-12);
+                    srec.Rc = rc;
+                    srec.tK = Zero;
 
                     if
                     (
-                        interfaceNonOrthoMask_
-                     && monolithicCHT::shouldMaskKappaJump
-                        (
-                            kappaSolid_[o],
-                            neiKappaSolid[bfi],
-                            kappaJumpMaskRatio_
+                        rc > 0.0
+                     || (
+                            interfaceNonOrthoMask_
+                         && monolithicCHT::shouldMaskKappaJump
+                            (
+                                ko, kn, kappaJumpMaskRatio_
+                            )
                         )
                     )
                     {
                         nonOrthoMaskBoundary_[bfi] = true;
                     }
+                    else if (hasAnisoSolid_)
+                    {
+                        const scalar pw = wBf[pi][lf];
+                        const vector tOwn =
+                            tangentialKappaVec(kappaSolidVec_[o], nf);
+                        const vector tNei =
+                            tangentialKappaVec(neiKappaVec[bfi], nf);
+                        srec.tK = pw*tOwn + (1.0 - pw)*tNei;
+                    }
+
+                    procSolids.append(srec);
                 }
             }
         }
@@ -599,11 +819,16 @@ void Foam::solvers::monolithicEnergy::initAddressing()
     const label nIntIfaceTot = returnReduce(ifaceFaces_.size(), sumOp<label>());
     const label nProcIfaceTot =
         returnReduce(procIfaceFaces_.size(), sumOp<label>())/2;
+    const label nContactTot =
+        returnReduce(solidContactFaces_.size(), sumOp<label>());
 
     Info<< "monolithicEnergy: mapped " << nFluidTot
         << " fluid cells, " << nIntIfaceTot
         << " local solid-fluid faces, and " << nProcIfaceTot
-        << " processor-crossing solid-fluid faces." << endl;
+        << " processor-crossing solid-fluid faces"
+        << (nContactTot > 0 ? (word(", ") + Foam::name(nContactTot) + " solid-solid contact faces") : word(""))
+        << (hasAnisoSolid_ ? " [anisotropic solids enabled]" : "")
+        << "." << endl;
 
     addressingReady_ = true;
 }
@@ -634,7 +859,8 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
     {
         if (isSolid_[c])
         {
-            kCell[c] = kappaSolid_[c];
+            const vector& kv = kappaSolidVec_[c];
+            kCell[c] = (kv.x() + kv.y() + kv.z())/3.0;
             rcCell[c] = rhoCSolid_[c];
         }
     }
@@ -647,6 +873,7 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
     kappaEff_.correctBoundaryConditions();
 
     // Boundary patch kappaEff_ and kappaFace_ default values
+    // (for solid external boundary faces, project orthotropic K onto boundary normal)
     const surfaceScalarField::Boundary& wBf = mesh.weights().boundaryField();
     forAll(mesh.boundary(), pi)
     {
@@ -669,11 +896,23 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
         else
         {
             const labelUList& fCells = fvp.faceCells();
+            const vectorField& pSf = mesh.Sf().boundaryField()[pi];
+            const scalarField& pMagSf = mesh.magSf().boundaryField()[pi];
             forAll(fCells, lf)
             {
                 const label c = fCells[lf];
-                kcP[lf] = kCell[c];
-                kfP[lf] = kCell[c];
+                if (isSolid_[c])
+                {
+                    const vector nf = pSf[lf]/max(pMagSf[lf], vSmall);
+                    const scalar kn = normalKappa(kappaSolidVec_[c], nf);
+                    kcP[lf] = kn;
+                    kfP[lf] = kn;
+                }
+                else
+                {
+                    kcP[lf] = kCell[c];
+                    kfP[lf] = kCell[c];
+                }
             }
         }
     }
@@ -714,6 +953,8 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
     const labelUList& own = mesh.owner();
     const labelUList& nei = mesh.neighbour();
     const scalarField& w = mesh.weights().primitiveField();
+    const vectorField& Sf = mesh.Sf().primitiveField();
+    const scalarField& magSf = mesh.magSf().primitiveField();
     const scalarField& nonOrthDelta = mesh.nonOrthDeltaCoeffs().primitiveField();
     scalarField& kFace = kappaFace_.primitiveFieldRef();
 
@@ -727,9 +968,27 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
         }
         else if (isSolid_[o] && isSolid_[n])
         {
-            kFace[fi] =
-                monolithicCHT::harmonicConductivity(w[fi], kCell[o], kCell[n]);
+            const vector nf = Sf[fi]/max(magSf[fi], vSmall);
+            const scalar ko = normalKappa(kappaSolidVec_[o], nf);
+            const scalar kn = normalKappa(kappaSolidVec_[n], nf);
+            kFace[fi] = monolithicCHT::harmonicConductivity(w[fi], ko, kn);
         }
+    }
+
+    // Solid-solid internal faces with explicit contact resistance Rc > 0
+    forAll(solidContactFaces_, idx)
+    {
+        const SolidContactFace& sc = solidContactFaces_[idx];
+        const scalar Gf =
+            monolithicCHT::seriesConductance
+            (
+                sc.deltaOwn,
+                sc.kappaOwnNormal,
+                sc.deltaNei,
+                sc.kappaNeiNormal,
+                sc.Rc
+            );
+        kFace[sc.fullFacei] = Gf/max(nonOrthDelta[sc.fullFacei], vSmall);
     }
 
     // Local solid-fluid interface faces: exact series conductance Gf
@@ -744,7 +1003,7 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
                 rec.deltaF,
                 ifaceKappaF[rec.fluidLocalFacei],
                 rec.deltaS,
-                kappaSolid_[rec.solidCelli],
+                rec.kappaSNormal,
                 rec.Rc
             );
         kFace[rec.fullFacei] = Gf/max(nonOrthDelta[rec.fullFacei], vSmall);
@@ -753,17 +1012,38 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
     // Coupled (processor) solid-solid and solid-fluid faces
     if (Pstream::parRun())
     {
+        const surfaceScalarField::Boundary& nonOrthDeltaBf =
+            mesh.nonOrthDeltaCoeffs().boundaryField();
+
         forAll(procSolidFaces_, idx)
         {
             const ProcSolidFace& rec = procSolidFaces_[idx];
-            const scalar pw = wBf[rec.patchi][rec.localFacei];
-            kappaFace_.boundaryFieldRef()[rec.patchi][rec.localFacei] =
-                monolithicCHT::harmonicConductivity
-                (
-                    pw,
-                    kappaSolid_[rec.ownerCelli],
-                    rec.kappaNei
-                );
+            if (rec.Rc > 0.0)
+            {
+                const scalar Gf =
+                    monolithicCHT::seriesConductance
+                    (
+                        rec.deltaOwn,
+                        rec.kappaOwnNormal,
+                        rec.deltaNei,
+                        rec.kappaNeiNormal,
+                        rec.Rc
+                    );
+                const scalar dc =
+                    max(nonOrthDeltaBf[rec.patchi][rec.localFacei], vSmall);
+                kappaFace_.boundaryFieldRef()[rec.patchi][rec.localFacei] = Gf/dc;
+            }
+            else
+            {
+                const scalar pw = wBf[rec.patchi][rec.localFacei];
+                kappaFace_.boundaryFieldRef()[rec.patchi][rec.localFacei] =
+                    monolithicCHT::harmonicConductivity
+                    (
+                        pw,
+                        rec.kappaOwnNormal,
+                        rec.kappaNeiNormal
+                    );
+            }
         }
 
         scalarField bndKappaFw(mesh.nFaces() - mesh.nInternalFaces(), 0.0);
@@ -776,9 +1056,6 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
             }
         }
         syncTools::swapBoundaryFaceList(mesh, bndKappaFw);
-
-        const surfaceScalarField::Boundary& nonOrthDeltaBf =
-            mesh.nonOrthDeltaCoeffs().boundaryField();
 
         forAll(procIfaceFaces_, idx)
         {
@@ -793,7 +1070,7 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
                     rec.deltaF,
                     kfW,
                     rec.deltaS,
-                    rec.kappaS,
+                    rec.kappaSNormal,
                     rec.Rc
                 );
             const scalar dc =
@@ -915,7 +1192,7 @@ void Foam::solvers::monolithicEnergy::syncFluidThermo()
                 rec.deltaF,
                 kfW,
                 rec.deltaS,
-                kappaSolid_[rec.solidCelli],
+                rec.kappaSNormal,
                 rec.Rc
             );
         TwPatch[rec.fluidLocalFacei] =
@@ -952,7 +1229,7 @@ void Foam::solvers::monolithicEnergy::syncFluidThermo()
                     rec.deltaF,
                     kfW,
                     rec.deltaS,
-                    rec.kappaS,
+                    rec.kappaSNormal,
                     rec.Rc
                 );
             TwPatch[rec.fluidLocalFacei] =
@@ -996,10 +1273,8 @@ void Foam::solvers::monolithicEnergy::syncFluidThermo()
         }
     }
 
-    // Synchronise fluid coupled (processor) boundary faces of Tf
     Tf.correctBoundaryConditions();
 
-    // Update enthalpy from (p, T) first, then thermo.correct() refreshes rho, Cp, mu, kappa
     fThermo.he() == fThermo.he(fThermo.p(), Tf);
     fThermo.correct();
     fRho == fThermo.rho();
@@ -1204,23 +1479,48 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     ),
 
     isSolid_(mesh.nCells(), false),
-    kappaSolid_(mesh.nCells(), 10.0),
+    kappaSolidVec_(mesh.nCells(), vector(10.0, 10.0, 10.0)),
     rhoCSolid_(mesh.nCells(), 2.0e6),
+    solidZoneTag_(mesh.nCells(), -1),
+    hasAnisoSolid_(false),
     addressingReady_(false),
     fluidInterfacePatchID_(-1)
 {
     const dictionary& defDict = solidProperties_.subDict("default");
     const scalar defRho = defDict.lookupOrDefault<scalar>("rho", 2000.0);
     const scalar defCv = defDict.lookupOrDefault<scalar>("Cv", 1000.0);
-    const scalar defKappa = defDict.lookup<scalar>("kappa");
+    if (!defDict.found("kappa") && !defDict.found("Kappa"))
+    {
+        FatalErrorInFunction
+            << "solidProperties::default must specify either 'kappa' or 'Kappa'."
+            << exit(FatalError);
+    }
+    const vector defKappaVec =
+        readKappaVector(defDict, vector(10.0, 10.0, 10.0), hasAnisoSolid_);
 
-    kappaSolid_ = defKappa;
+    kappaSolidVec_ = defKappaVec;
     rhoCSolid_ = defRho*defCv;
+
+    DynamicList<word> tagNames;
+    auto getOrAddTag = [&](const word& zName) -> label
+    {
+        forAll(tagNames, i)
+        {
+            if (tagNames[i] == zName)
+            {
+                return i;
+            }
+        }
+        const label id = tagNames.size();
+        tagNames.append(zName);
+        return id;
+    };
 
     const wordList solidZones(solidProperties_.lookup<wordList>("solidZones"));
     forAll(solidZones, zi)
     {
         const word& zName = solidZones[zi];
+        const label tag = getOrAddTag(zName);
         const label zoneID = mesh.cellZones().findIndex(zName);
         if (zoneID != -1)
         {
@@ -1228,6 +1528,7 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
             forAll(cells, i)
             {
                 isSolid_[cells[i]] = true;
+                solidZoneTag_[cells[i]] = tag;
             }
         }
     }
@@ -1242,8 +1543,10 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
         {
             const word& zName = iter().keyword();
             const dictionary& zDict = iter().dict();
+            const label tag = getOrAddTag(zName);
             const label zoneID = mesh.cellZones().findIndex(zName);
-            const scalar zKappa = zDict.lookupOrDefault<scalar>("kappa", defKappa);
+            const vector zKappaVec =
+                readKappaVector(zDict, defKappaVec, hasAnisoSolid_);
             const scalar zRho = zDict.lookupOrDefault<scalar>("rho", defRho);
             const scalar zCv = zDict.lookupOrDefault<scalar>("Cv", defCv);
 
@@ -1255,7 +1558,8 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
                 {
                     const label c = cells[i];
                     isSolid_[c] = true;
-                    kappaSolid_[c] = zKappa;
+                    solidZoneTag_[c] = tag;
+                    kappaSolidVec_[c] = zKappaVec;
                     rhoCSolid_[c] = zRho*zCv;
                     Vtot += V[c];
                 }
@@ -1275,7 +1579,7 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
                     }
                 }
                 Info<< "monolithicEnergy: zone '" << zName
-                    << "' kappa=" << zKappa << " W/mK, Q=" << Q
+                    << "' Kappa=" << zKappaVec << " W/mK, Q=" << Q
                     << " W (V=" << Vtot << " m^3, q=" << qDensity << " W/m^3)"
                     << endl;
             }
@@ -1291,23 +1595,25 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
                     }
                 }
                 Info<< "monolithicEnergy: zone '" << zName
-                    << "' kappa=" << zKappa << " W/mK, q=" << qDensity
+                    << "' Kappa=" << zKappaVec << " W/mK, q=" << qDensity
                     << " W/m^3" << endl;
             }
             else
             {
                 Info<< "monolithicEnergy: zone '" << zName
-                    << "' kappa=" << zKappa << " W/mK" << endl;
+                    << "' Kappa=" << zKappaVec << " W/mK" << endl;
             }
         }
     }
+    solidZoneNames_.transfer(tagNames);
 
     scalarField& kCell = kappaEff_.primitiveFieldRef();
     forAll(isSolid_, c)
     {
         if (isSolid_[c])
         {
-            kCell[c] = kappaSolid_[c];
+            const vector& kv = kappaSolidVec_[c];
+            kCell[c] = (kv.x() + kv.y() + kv.z())/3.0;
         }
     }
 
@@ -1369,10 +1675,14 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
 
     while (pimple.correctNonOrthogonal())
     {
+        const tmp<surfaceVectorField> tGradTf =
+            fvc::interpolate(fvc::grad(T_));
+        const surfaceVectorField& gradTf = tGradTf();
+
         tmp<surfaceScalarField> tNonOrthoFlux
         (
             kappaFace_*mesh.magSf()
-           *(mesh.nonOrthCorrectionVectors() & fvc::interpolate(fvc::grad(T_)))
+           *(mesh.nonOrthCorrectionVectors() & gradTf)
         );
         surfaceScalarField& nonOrthoFlux = tNonOrthoFlux.ref();
 
@@ -1385,7 +1695,20 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
             }
         }
 
-        // Also mask coupled (processor) solid-fluid & high-contrast interfaces
+        // Add tangential anisotropic cross-diffusion on unmasked non-axis-aligned faces
+        if (hasAnisoSolid_ && !anisoCrossFaces_.empty())
+        {
+            const scalarField& magSf = mesh.magSf().primitiveField();
+            const vectorField& gradTInt = gradTf.primitiveField();
+            forAll(anisoCrossFaces_, idx)
+            {
+                const AnisoCrossFace& ac = anisoCrossFaces_[idx];
+                nofInt[ac.fullFacei] +=
+                    (ac.tK & gradTInt[ac.fullFacei])*magSf[ac.fullFacei];
+            }
+        }
+
+        // Mask coupled (processor) interfaces & add coupled anisotropic cross-diffusion
         forAll(mesh.boundary(), pi)
         {
             const fvPatch& fvp = mesh.boundary()[pi];
@@ -1401,6 +1724,20 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
                 if (nonOrthoMaskBoundary_[bfi])
                 {
                     nofP[lf] = 0.0;
+                }
+            }
+        }
+        if (hasAnisoSolid_ && Pstream::parRun() && !procSolidFaces_.empty())
+        {
+            forAll(procSolidFaces_, idx)
+            {
+                const ProcSolidFace& rec = procSolidFaces_[idx];
+                if (mag(rec.tK) > 1e-12)
+                {
+                    const vector g = gradTf.boundaryField()[rec.patchi][rec.localFacei];
+                    const scalar a = mesh.magSf().boundaryField()[rec.patchi][rec.localFacei];
+                    nonOrthoFlux.boundaryFieldRef()[rec.patchi][rec.localFacei] +=
+                        (rec.tK & g)*a;
                 }
             }
         }

@@ -20,9 +20,14 @@ License
 
 Description
     Pure, OpenFOAM-version-independent point-wise math helpers (Layer 1) for
-    monolithic conjugate heat transfer interface conductance, wall temperature
-    reconstruction, harmonic conductivity interpolation, and high-contrast
-    interface detection. Unit-tested by test/monolithicCHT.
+    monolithic conjugate heat transfer:
+      - isotropic & orthotropic diagonal-tensor normal conductivity kappa_n,
+      - tangential anisotropic cross-diffusion vector t_K = K*n - kappa_n*n,
+      - distance-weighted harmonic conductivity interpolation,
+      - exact series interface conductance Gf with optional contact resistance Rc,
+      - interface wall temperature reconstruction,
+      - high-contrast conductivity jump detection.
+    Unit-tested by test/monolithicCHT.
 
 \*---------------------------------------------------------------------------*/
 
@@ -36,6 +41,49 @@ namespace Foam
 {
 namespace monolithicCHT
 {
+
+//- Normal component kappa_n = n . (K . n) [W/(m K)] for a diagonal
+//  orthotropic conductivity tensor K = diag(kx, ky, kz) and unit face normal
+//  n = (nx, ny, nz).
+inline double normalConductivity
+(
+    const double kx,
+    const double ky,
+    const double kz,
+    const double nx,
+    const double ny,
+    const double nz,
+    const double kFloor = 1e-30
+)
+{
+    const double kn = kx*nx*nx + ky*ny*ny + kz*nz*nz;
+    return std::max(kn, kFloor);
+}
+
+
+//- Tangential anisotropic conductivity vector t_K = K*n - kappa_n*n [W/(m K)]
+//  for a diagonal orthotropic tensor K = diag(kx, ky, kz) and unit normal n.
+//  Vanishes identically when K is isotropic or when n is aligned with a
+//  Cartesian axis.
+inline void anisoTangentialVector
+(
+    const double kx,
+    const double ky,
+    const double kz,
+    const double nx,
+    const double ny,
+    const double nz,
+    double& tx,
+    double& ty,
+    double& tz
+)
+{
+    const double kn = kx*nx*nx + ky*ny*ny + kz*nz*nz;
+    tx = (kx - kn)*nx;
+    ty = (ky - kn)*ny;
+    tz = (kz - kn)*nz;
+}
+
 
 //- Distance-weighted harmonic mean of thermal conductivities [W/(m K)].
 //  w is the OpenFOAM face interpolation weight (distance from neighbour to face
@@ -55,27 +103,27 @@ inline double harmonicConductivity
 }
 
 
-//- Exact series thermal conductance Gf [W/(m^2 K)] across a solid-fluid
-//  interface with normal-projected cell-to-face distances deltaF, deltaS [m],
-//  effective fluid wall conductivity kappaF [W/(m K)], solid conductivity
-//  kappaS [W/(m K)], and optional contact resistance Rc [m^2 K / W].
+//- Exact series thermal conductance Gf [W/(m^2 K)] across a material or
+//  solid-fluid interface with normal-projected cell-to-face distances
+//  deltaA, deltaB [m], normal conductivities kappaA, kappaB [W/(m K)], and
+//  optional interfacial contact resistance Rc [m^2 K / W].
 inline double seriesConductance
 (
-    const double deltaF,
-    const double kappaF,
-    const double deltaS,
-    const double kappaS,
+    const double deltaA,
+    const double kappaA,
+    const double deltaB,
+    const double kappaB,
     const double Rc = 0.0,
     const double kFloor = 1e-30,
     const double dFloor = 1e-12
 )
 {
-    const double df = std::max(deltaF, dFloor);
-    const double ds = std::max(deltaS, dFloor);
-    const double kf = std::max(kappaF, kFloor);
-    const double ks = std::max(kappaS, kFloor);
+    const double da = std::max(deltaA, dFloor);
+    const double db = std::max(deltaB, dFloor);
+    const double ka = std::max(kappaA, kFloor);
+    const double kb = std::max(kappaB, kFloor);
     const double rc = std::max(Rc, 0.0);
-    const double Rtot = df/kf + ds/ks + rc;
+    const double Rtot = da/ka + db/kb + rc;
     return 1.0/std::max(Rtot, 1e-30);
 }
 

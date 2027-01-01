@@ -19,12 +19,15 @@ def read_last_val(path: Path) -> float:
 def main() -> int:
     case_dir = Path(sys.argv[1])
     kind = sys.argv[2]
-    kappa_s = CASES[kind]
+    cfg = CASES[kind]
+    kappa_s = cfg["kappa"]
+    rc = cfg["Rc"]
     kappa_f = MU * CP / PR
     Ls, Lf = 0.01, 0.01
 
-    q_exact = (TL - TR) / (Ls / kappa_s + Lf / kappa_f)
-    Ti_exact = TL - q_exact * (Ls / kappa_s)
+    q_exact = (TL - TR) / (Ls / kappa_s + Lf / kappa_f + rc)
+    # Fluid-side interface temperature (matches fluid_to_solid patch on fluid mesh)
+    Ti_exact = TR + q_exact * (Lf / kappa_f)
 
     qL = read_last_val(case_dir / "postProcessing/qLeft/0/surfaceFieldValue.dat")
     qR = read_last_val(case_dir / "postProcessing/qRight/0/surfaceFieldValue.dat")

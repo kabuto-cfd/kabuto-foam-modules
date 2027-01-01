@@ -32,24 +32,21 @@ Description
         ddt(rhoC, T) + div(phiCp, T) - laplacian(kappaFace, T)
       = qVol + Sfluid + div(nonOrthoFlux) + fvModels
 
-    Solid-fluid interfaces are internal (or processor-coupled) faces of
-    region0 with exact series thermal conductance
-
-        Gf = 1 / (deltaF/kappaEff_f,w + deltaS/kappa_s + Rc)
-
-    encoded into kappaFace = Gf / nonOrthDeltaCoeffs, while solid-solid
-    interfaces use distance-weighted harmonic conductivity and explicit
-    non-orthogonal flux is masked to zero on solid-fluid and high-contrast
-    interfaces.
-
-    After solving T, the fluid region's temperature, interface wall
-    temperature, enthalpy (he), and thermophysical properties (rho, Cp, mu,
-    kappa) are synchronised so momentum, buoyancy (p_rgh), and turbulence
-    wall functions (alphatWallFunction) stay tightly coupled.
-
-    Registers a lightweight thermophysicalTransportModel adapter on region0
-    so standard boundary conditions (externalTemperature) and function
-    objects (wallHeatFlux) operate unmodified on both fluid and solid walls.
+    Features:
+      - Exact series thermal conductance Gf at solid-fluid interfaces (serial
+        and MPI processor-crossing) with optional contact resistance Rc.
+      - Isotropic scalar `kappa` or orthotropic diagonal `Kappa (kx ky kz)`
+        per solid cellZone (with exact normal projection kappa_n = n.(K.n),
+        distance-weighted harmonic mean across solid-solid interfaces, and
+        explicit tangential cross-diffusion on non-axis-aligned faces).
+      - Optional interfacial contact resistance [m^2 K / W] via
+        `uniformContactResistance`, `contactResistance` (by faceZone), or
+        `zonePairContactResistance` (by cellZone pairs, serial & MPI).
+      - Masked explicit non-orthogonal flux at solid-fluid, contact-resistance,
+        and high-contrast material interfaces.
+      - Lightweight thermophysicalTransportModel adapter registered on region0
+        so standard `externalTemperature` BC and `wallHeatFlux` FO work
+        unmodified on both fluid and solid walls.
 
 Usage
     constant/regionProperties:
@@ -64,17 +61,19 @@ Usage
 
     constant/solidProperties:
     \table
-        Property                  | Description                                    | Req'd | Default
-        fluidRegion               | Name of the fluid sub-mesh region              | no    | fluid
-        interfacePatch            | Fluid patch name for the solid-fluid interface | no    | fluid_to_solid
-        solidZones                | List of cellZone names belonging to solids     | yes   |
-        default                   | Sub-dictionary with kappa (and optional rho, Cv)| yes  |
-        zones                     | Optional per-zone kappa, rho, Cv, Q [W] or q [W/m^3] | no |
-        uniformContactResistance  | Optional uniform contact resistance [m^2 K/W]  | no    | 0
-        includeKineticEnergy      | Include -div(phi, K) fluid source term         | no    | true
-        includeBuoyancyWork       | Include rho*(U & g) fluid source term          | no    | true
-        interfaceNonOrthoMask     | Mask explicit non-ortho flux at interfaces     | no    | true
-        kappaJumpMaskRatio        | Solid-solid kappa ratio triggering mask        | no    | 10
+        Property                  | Description                                         | Req'd | Default
+        fluidRegion               | Name of the fluid sub-mesh region                   | no    | fluid
+        interfacePatch            | Fluid patch name for the solid-fluid interface      | no    | fluid_to_solid
+        solidZones                | List of cellZone names belonging to solids          | yes   |
+        default                   | Sub-dict with kappa or Kappa (kx ky kz), rho, Cv    | yes   |
+        zones                     | Optional per-zone kappa/Kappa, rho, Cv, Q or q      | no    |
+        uniformContactResistance  | Optional uniform solid-fluid Rc [m^2 K/W]           | no    | 0
+        contactResistance         | Optional dict: <faceZoneName> <Rc [m^2 K/W]>;       | no    |
+        zonePairContactResistance | Optional dict: <name> { zoneA ..; zoneB ..; Rc ..; }| no    |
+        includeKineticEnergy      | Include -div(phi, K) fluid source term              | no    | true
+        includeBuoyancyWork       | Include rho*(U & g) fluid source term               | no    | true
+        interfaceNonOrthoMask     | Mask explicit non-ortho flux at interfaces          | no    | true
+        kappaJumpMaskRatio        | Solid-solid kappa ratio triggering mask             | no    | 10
     \endtable
 
     Important fvSchemes / fvSolution settings on region0:
@@ -196,8 +195,11 @@ class monolithicEnergy
         autoPtr<monolithicThermophysicalTransport> ttmAdapter_;
 
         boolList isSolid_;
-        scalarField kappaSolid_;
+        vectorField kappaSolidVec_;          // per-cell orthotropic (kx, ky, kz)
         scalarField rhoCSolid_;
+        labelList solidZoneTag_;             // per-cell tag (-1 fluid, >=0 solid zone index)
+        wordList solidZoneNames_;            // tag -> zone name
+        bool hasAnisoSolid_;
 
         bool addressingReady_;
         label fluidInterfacePatchID_;
@@ -215,10 +217,31 @@ class monolithicEnergy
             label solidCelli;
             scalar deltaF;
             scalar deltaS;
+            scalar kappaSNormal;
             scalar Rc;
             bool fluidIsOwner;
         };
         List<InterfaceFace> ifaceFaces_;
+
+        //- Internal solid-solid face with non-zero contact resistance
+        struct SolidContactFace
+        {
+            label fullFacei;
+            scalar deltaOwn;
+            scalar deltaNei;
+            scalar kappaOwnNormal;
+            scalar kappaNeiNormal;
+            scalar Rc;
+        };
+        List<SolidContactFace> solidContactFaces_;
+
+        //- Internal anisotropic solid face needing explicit tangential cross-diffusion
+        struct AnisoCrossFace
+        {
+            label fullFacei;
+            vector tK;                       // weighted tangential vector [W/(m K)]
+        };
+        List<AnisoCrossFace> anisoCrossFaces_;
 
         //- Solid-fluid interface faces sitting on coupled (processor) boundaries of region0
         struct ProcInterfaceFace
@@ -231,7 +254,7 @@ class monolithicEnergy
             label fluidLocalFacei;  // valid (>= 0) when ownerIsFluid == true
             scalar deltaF;
             scalar deltaS;
-            scalar kappaS;          // solid thermal conductivity (local or swapped)
+            scalar kappaSNormal;    // solid normal thermal conductivity along face normal
             scalar Rc;
             bool ownerIsFluid;
         };
@@ -243,7 +266,12 @@ class monolithicEnergy
             label patchi;
             label localFacei;
             label ownerCelli;
-            scalar kappaNei;
+            scalar kappaOwnNormal;
+            scalar kappaNeiNormal;
+            scalar deltaOwn;
+            scalar deltaNei;
+            scalar Rc;
+            vector tK;              // non-zero only if anisotropic and unmasked
         };
         List<ProcSolidFace> procSolidFaces_;
 
