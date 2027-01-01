@@ -145,6 +145,94 @@ inline scalar interfaceWallTemperature
 }
 
 
+//- Fraction of interfacial radiative heat flux qr [W/m^2] allocated to the
+//  fluid-side cell: wF = gF / (gF + gSeff), with solid fraction wS = 1 - wF.
+inline scalar radiativeFluidWeight
+(
+    const scalar deltaF,
+    const scalar kappaF,
+    const scalar deltaS,
+    const scalar kappaS,
+    const scalar Rc = 0,
+    const scalar kFloor = 1e-30,
+    const scalar dFloor = 1e-12
+)
+{
+    const scalar df = max(deltaF, dFloor);
+    const scalar ds = max(deltaS, dFloor);
+    const scalar kf = max(kappaF, kFloor);
+    const scalar ks = max(kappaS, kFloor);
+    const scalar gF = kf/df;
+    const scalar gSeff = scalar(1)/(ds/ks + max(Rc, scalar(0)));
+    return gF/max(gF + gSeff, kFloor);
+}
+
+
+//- Fluid-side interface temperature Tw [K] with net radiative heat flux qr
+//  [W/m^2] absorbed by the surface (OpenFOAM sign: qr > 0 heats surface,
+//  qr < 0 cools surface by emission).
+inline scalar interfaceWallTemperatureWithQr
+(
+    const scalar Tf,
+    const scalar Ts,
+    const scalar deltaF,
+    const scalar kappaF,
+    const scalar deltaS,
+    const scalar kappaS,
+    const scalar Rc,
+    const scalar qr,
+    const scalar kFloor = 1e-30,
+    const scalar dFloor = 1e-12
+)
+{
+    const scalar df = max(deltaF, dFloor);
+    const scalar ds = max(deltaS, dFloor);
+    const scalar kf = max(kappaF, kFloor);
+    const scalar ks = max(kappaS, kFloor);
+    const scalar gF = kf/df;
+    const scalar gSeff = scalar(1)/(ds/ks + max(Rc, scalar(0)));
+    return (gF*Tf + gSeff*Ts + qr)/max(gF + gSeff, kFloor);
+}
+
+
+//- Solid-side interface temperature TwS [K] with net radiative heat flux qr
+//  [W/m^2] on the fluid-exposed surface (equals TwF when Rc = 0).
+inline scalar solidSideWallTemperatureWithQr
+(
+    const scalar Tf,
+    const scalar Ts,
+    const scalar deltaF,
+    const scalar kappaF,
+    const scalar deltaS,
+    const scalar kappaS,
+    const scalar Rc,
+    const scalar qr,
+    const scalar kFloor = 1e-30,
+    const scalar dFloor = 1e-12
+)
+{
+    const scalar ds = max(deltaS, dFloor);
+    const scalar ks = max(kappaS, kFloor);
+    const scalar gSeff = scalar(1)/(ds/ks + max(Rc, scalar(0)));
+    const scalar TwF =
+        interfaceWallTemperatureWithQr
+        (
+            Tf,
+            Ts,
+            deltaF,
+            kappaF,
+            deltaS,
+            kappaS,
+            Rc,
+            qr,
+            kFloor,
+            dFloor
+        );
+    const scalar qSolid = gSeff*(Ts - TwF);
+    return Ts - (ds/ks)*qSolid;
+}
+
+
 //- True when the conductivity ratio across a solid-solid face exceeds
 //  ratioThreshold and explicit non-orthogonal correction should be masked.
 inline bool shouldMaskKappaJump

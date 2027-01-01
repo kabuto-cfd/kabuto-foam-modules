@@ -24,6 +24,7 @@ License
 #include "fvmDdt.H"
 #include "fvmDiv.H"
 #include "fvmLaplacian.H"
+#include "fvmSup.H"
 #include "fvcDiv.H"
 #include "fvcGrad.H"
 #include "surfaceInterpolate.H"
@@ -149,6 +150,22 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     (
         solidProperties_.lookupOrDefault<scalar>("nonOrthoLimit", 0.5)
     ),
+    qrName_
+    (
+        solidProperties_.lookupOrDefault<word>("qrName", "qr")
+    ),
+    qrRelax_
+    (
+        solidProperties_.lookupOrDefault<scalar>("qrRelax", 1)
+    ),
+    radLinearizationEmissivity_
+    (
+        solidProperties_.lookupOrDefault<scalar>
+        (
+            "radLinearizationEmissivity",
+            0.5
+        )
+    ),
 
     T_
     (
@@ -233,6 +250,48 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
         dimensionedScalar(dimPower/dimVolume, 0)
     ),
 
+    qr_
+    (
+        IOobject
+        (
+            qrName_,
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/dimArea, 0)
+    ),
+
+    radSu_
+    (
+        IOobject
+        (
+            "radSu",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/dimVolume, 0)
+    ),
+
+    radSp_
+    (
+        IOobject
+        (
+            "radSp",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/(dimVolume*dimTemperature), 0)
+    ),
+
     phi_
     (
         IOobject
@@ -279,6 +338,9 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     (
         new monolithicThermophysicalTransport(mesh, T_, kappaEff_)
     ),
+    radiationPtr_(nullptr),
+    radiationChecked_(false),
+    radiationActive_(false),
 
     isSolid_(mesh.nCells(), false),
     kappaSolidVec_(mesh.nCells(), vector(10, 10, 10)),
@@ -406,6 +468,11 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     }
 
     read();
+
+    if (runTime.foundObject<fvMesh>(fluidRegionName_))
+    {
+        initRadiation();
+    }
 }
 
 
@@ -458,6 +525,7 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
 {
     initAddressing();
     updateCoefficients();
+    updateRadiation();
 
     T_.storePrevIter();
 
@@ -582,6 +650,8 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
          ==
             qVol_
           + Sfluid_
+          + radSu_
+          + fvm::Sp(radSp_, T_)
           + fvc::div(nonOrthoFlux)
           + fvModels().source(rhoC_, T_)
         );

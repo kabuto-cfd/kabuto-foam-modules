@@ -152,6 +152,50 @@ int main()
         true
     );
 
+    // 6. Radiative interface weight & surface energy conservation
+    {
+        const scalar qr = -500; // hot solid emitting 500 W/m^2 into fluid
+        const scalar wF = radiativeFluidWeight(df, kf, ds, ks, 0);
+        const scalar wS = scalar(1) - wF;
+        checkNear("rad_weight_fluid", wF, Kf/(Kf + Ks));
+        checkNear("rad_weight_sum", wF + wS, scalar(1));
+
+        const scalar TwRad =
+            interfaceWallTemperatureWithQr(Tf, Ts, df, kf, ds, ks, 0, qr);
+        const scalar TwRadS =
+            solidSideWallTemperatureWithQr(Tf, Ts, df, kf, ds, ks, 0, qr);
+        checkNear("rad_Tw_continuous_no_Rc", TwRad, TwRadS);
+        // Energy balance at interface: Kf*(Tw - Tf) + Ks*(Tw - Ts) = qr
+        checkNear
+        (
+            "rad_surface_balance_no_Rc",
+            Kf*(TwRad - Tf) + Ks*(TwRad - Ts),
+            qr,
+            1e-10
+        );
+
+        // With contact resistance Rc: TwS - TwF = qSolid * Rc
+        const scalar TwRadRc =
+            interfaceWallTemperatureWithQr(Tf, Ts, df, kf, ds, ks, Rc, qr);
+        const scalar TwRadRcS =
+            solidSideWallTemperatureWithQr(Tf, Ts, df, kf, ds, ks, Rc, qr);
+        const scalar gSeff = scalar(1)/(ds/ks + Rc);
+        checkNear
+        (
+            "rad_surface_balance_with_Rc",
+            Kf*(TwRadRc - Tf) + gSeff*(TwRadRc - Ts),
+            qr,
+            1e-10
+        );
+        checkNear
+        (
+            "rad_contact_jump_with_Rc",
+            TwRadRcS - TwRadRc,
+            gSeff*(Ts - TwRadRc)*Rc,
+            1e-10
+        );
+    }
+
     if (nFailed > 0)
     {
         Info<< "Test-monolithicCHT: " << nFailed << " failure(s)" << nl;

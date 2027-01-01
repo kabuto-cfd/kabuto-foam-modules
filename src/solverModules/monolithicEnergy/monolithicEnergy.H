@@ -76,6 +76,9 @@ Usage
         interfaceNonOrthoMask    | Mask interface non-ortho     | no  | true
         kappaJumpMaskRatio       | Solid kappa ratio for mask   | no  | 10
         nonOrthoLimit            | Non-ortho flux cap (<0 off)  | no  | 0.5
+        qrName                   | Fluid radiation flux field   | no  | qr
+        qrRelax                  | Interface qr relaxation      | no  | 1
+        radLinearizationEmissivity| Implicit 4*e*sigma*T^3 stab | no  | 0.5
     \endtable
 
     Important fvSchemes / fvSolution settings on region0:
@@ -111,6 +114,7 @@ SourceFiles
     monolithicEnergy.C
     monolithicEnergyAddressing.C
     monolithicEnergyCoefficients.C
+    monolithicEnergyRadiation.C
     monolithicThermophysicalTransport.C
     monolithicInterfaceMath.H
 
@@ -122,6 +126,7 @@ SourceFiles
 #include "solver.H"
 #include "volFields.H"
 #include "surfaceFields.H"
+#include "radiationModel.H"
 #include "monolithicThermophysicalTransport.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -224,6 +229,9 @@ class monolithicEnergy
         bool interfaceNonOrthoMask_;
         scalar kappaJumpMaskRatio_;
         scalar nonOrthoLimit_;
+        word qrName_;
+        scalar qrRelax_;
+        scalar radLinearizationEmissivity_;
 
         volScalarField T_;
         volVectorField U_;
@@ -231,11 +239,18 @@ class monolithicEnergy
         volScalarField rhoC_;
         volScalarField qVol_;
         volScalarField Sfluid_;
+        volScalarField qr_;
+        volScalarField radSu_;
+        volScalarField radSp_;
         surfaceScalarField phi_;
         surfaceScalarField phiCp_;
         surfaceScalarField kappaFace_;
 
         autoPtr<monolithicThermophysicalTransport> ttmAdapter_;
+        autoPtr<radiationModel> radiationPtr_;
+        bool radiationChecked_;
+        bool radiationActive_;
+        scalarField qrIface_;
 
         boolList isSolid_;
         vectorField kappaSolidVec_;
@@ -283,6 +298,12 @@ class monolithicEnergy
 
         //- Build fluid <-> region0 addressing and precompute interface records
         void initAddressing();
+
+        //- Discover or construct OpenFOAM radiationModel on fluidMesh
+        void initRadiation();
+
+        //- Run radiationModel::correct() and map volumetric/interface qr terms
+        void updateRadiation();
 
         //- Refresh kappaEff_, kappaFace_, phi_, phiCp_, and Sfluid_
         void updateCoefficients();

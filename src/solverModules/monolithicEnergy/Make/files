@@ -1,6 +1,7 @@
 monolithicThermophysicalTransport.C
 monolithicEnergyAddressing.C
 monolithicEnergyCoefficients.C
+monolithicEnergyRadiation.C
 monolithicEnergy.C
 
 LIB = $(FOAM_USER_LIBBIN)/libmonolithicEnergySolver
