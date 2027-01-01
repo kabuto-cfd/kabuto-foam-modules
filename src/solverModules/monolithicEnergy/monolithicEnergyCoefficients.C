@@ -25,6 +25,8 @@ License
 #include "fluidThermo.H"
 #include "uniformDimensionedFields.H"
 #include "fvcDiv.H"
+#include "fvcSurfaceIntegrate.H"
+#include "extrapolatedCalculatedFvPatchFields.H"
 #include "surfaceInterpolate.H"
 #include "syncTools.H"
 
@@ -362,6 +364,167 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
             sFull[fluidToFullCell_[fc]] = fExtra[fc];
         }
     }
+}
+
+
+Foam::tmp<Foam::volVectorField>
+Foam::solvers::monolithicEnergy::computeInterfaceAwareGradT() const
+{
+    tmp<volVectorField> tGradT
+    (
+        volVectorField::New
+        (
+            "gradT",
+            mesh,
+            dimensionedVector(dimTemperature/dimLength, Zero),
+            extrapolatedCalculatedFvPatchVectorField::typeName
+        )
+    );
+    volVectorField& gradT = tGradT.ref();
+    gradT.internalFieldRef() =
+        fvc::surfaceIntegrate(mesh.Sf()*fvc::interpolate(T_));
+    vectorField& gInt = gradT.primitiveFieldRef();
+
+    const scalarField& Tfull = T_.primitiveField();
+    const scalarField& V = mesh.V().primitiveField();
+    const vectorField& Sf = mesh.Sf().primitiveField();
+    const scalarField& w = mesh.weights().primitiveField();
+    const labelUList& own = mesh.owner();
+    const labelUList& nei = mesh.neighbour();
+
+    const fvMesh& fluidMesh = runTime.lookupObject<fvMesh>(fluidRegionName_);
+    const thermophysicalTransportModel& fTTM =
+        fluidMesh.lookupType<thermophysicalTransportModel>();
+    const tmp<scalarField> tIfaceKappa = fTTM.kappaEff(fluidInterfacePatchID_);
+    const scalarField& ifaceKappaF = tIfaceKappa();
+
+    // 1. Replace linear face T with side-specific interface Tw on local
+    //    solid-fluid faces so solid cells never see fluid T in their gradient
+    forAll(ifaceFaces_, idx)
+    {
+        const InterfaceFace& rec = ifaceFaces_[idx];
+        const label fi = rec.fullFacei;
+        const scalar Tf = Tfull[rec.fluidCelli];
+        const scalar Ts = Tfull[rec.solidCelli];
+        const scalar kfW = max(ifaceKappaF[rec.fluidLocalFacei], scalar(1e-30));
+        const scalar ksN = max(rec.kappaSNormal, scalar(1e-30));
+        const scalar Gf =
+            monolithicCHT::seriesConductance
+            (
+                rec.deltaF,
+                kfW,
+                rec.deltaS,
+                ksN,
+                rec.Rc
+            );
+        const scalar qf = Gf*(Ts - Tf);
+        const scalar TwF = Tf + (max(rec.deltaF, scalar(1e-12))/kfW)*qf;
+        const scalar TwS = Ts - (max(rec.deltaS, scalar(1e-12))/ksN)*qf;
+        const scalar TfLin =
+            w[fi]*Tfull[own[fi]] + (scalar(1) - w[fi])*Tfull[nei[fi]];
+
+        if (rec.fluidIsOwner)
+        {
+            gInt[rec.fluidCelli] += ((TwF - TfLin)/V[rec.fluidCelli])*Sf[fi];
+            gInt[rec.solidCelli] -= ((TwS - TfLin)/V[rec.solidCelli])*Sf[fi];
+        }
+        else
+        {
+            gInt[rec.solidCelli] += ((TwS - TfLin)/V[rec.solidCelli])*Sf[fi];
+            gInt[rec.fluidCelli] -= ((TwF - TfLin)/V[rec.fluidCelli])*Sf[fi];
+        }
+    }
+
+    // 2. Replace linear face T on solid-solid contact-resistance faces
+    forAll(solidContactFaces_, idx)
+    {
+        const SolidContactFace& sc = solidContactFaces_[idx];
+        const label fi = sc.fullFacei;
+        const label o = own[fi];
+        const label n = nei[fi];
+        const scalar ko = max(sc.kappaOwnNormal, scalar(1e-30));
+        const scalar kn = max(sc.kappaNeiNormal, scalar(1e-30));
+        const scalar Gf =
+            monolithicCHT::seriesConductance
+            (
+                sc.deltaOwn,
+                ko,
+                sc.deltaNei,
+                kn,
+                sc.Rc
+            );
+        const scalar qf = Gf*(Tfull[n] - Tfull[o]);
+        const scalar TwO = Tfull[o] + (max(sc.deltaOwn, scalar(1e-12))/ko)*qf;
+        const scalar TwN = Tfull[n] - (max(sc.deltaNei, scalar(1e-12))/kn)*qf;
+        const scalar TfLin = w[fi]*Tfull[o] + (scalar(1) - w[fi])*Tfull[n];
+
+        gInt[o] += ((TwO - TfLin)/V[o])*Sf[fi];
+        gInt[n] -= ((TwN - TfLin)/V[n])*Sf[fi];
+    }
+
+    // 3. Correct processor-crossing solid-fluid faces
+    if (Pstream::parRun() && !procIfaceFaces_.empty())
+    {
+        scalarField bndKappaFw(mesh.nFaces() - mesh.nInternalFaces(), 0);
+        forAll(procIfaceFaces_, idx)
+        {
+            const ProcInterfaceFace& rec = procIfaceFaces_[idx];
+            if (rec.ownerIsFluid)
+            {
+                bndKappaFw[rec.bfi] = ifaceKappaF[rec.fluidLocalFacei];
+            }
+        }
+        syncTools::swapBoundaryFaceList(mesh, bndKappaFw);
+
+        const surfaceScalarField::Boundary& wBf =
+            mesh.weights().boundaryField();
+        List<tmp<scalarField>> neiTByPatch(mesh.boundary().size());
+        forAll(procIfaceFaces_, idx)
+        {
+            const ProcInterfaceFace& rec = procIfaceFaces_[idx];
+            if (!neiTByPatch[rec.patchi].valid())
+            {
+                neiTByPatch[rec.patchi] =
+                    T_.boundaryField()[rec.patchi].patchNeighbourField();
+            }
+            const scalar Town = Tfull[rec.ownerCelli];
+            const scalar Tnei = neiTByPatch[rec.patchi]()[rec.localFacei];
+            const scalar Tf = rec.ownerIsFluid ? Town : Tnei;
+            const scalar Ts = rec.ownerIsFluid ? Tnei : Town;
+            const scalar kfW =
+                max
+                (
+                    rec.ownerIsFluid
+                  ? ifaceKappaF[rec.fluidLocalFacei]
+                  : bndKappaFw[rec.bfi],
+                    scalar(1e-30)
+                );
+            const scalar ksN = max(rec.kappaSNormal, scalar(1e-30));
+            const scalar Gf =
+                monolithicCHT::seriesConductance
+                (
+                    rec.deltaF,
+                    kfW,
+                    rec.deltaS,
+                    ksN,
+                    rec.Rc
+                );
+            const scalar qf = Gf*(Ts - Tf);
+            const scalar TwOwn =
+                rec.ownerIsFluid
+              ? Tf + (max(rec.deltaF, scalar(1e-12))/kfW)*qf
+              : Ts - (max(rec.deltaS, scalar(1e-12))/ksN)*qf;
+            const scalar pw = wBf[rec.patchi][rec.localFacei];
+            const scalar TfLin = pw*Town + (scalar(1) - pw)*Tnei;
+            const vector& sfp =
+                mesh.Sf().boundaryField()[rec.patchi][rec.localFacei];
+
+            gInt[rec.ownerCelli] += ((TwOwn - TfLin)/V[rec.ownerCelli])*sfp;
+        }
+    }
+
+    gradT.correctBoundaryConditions();
+    return tGradT;
 }
 
 

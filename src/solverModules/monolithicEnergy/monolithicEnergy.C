@@ -145,6 +145,10 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     (
         solidProperties_.lookupOrDefault<scalar>("kappaJumpMaskRatio", 10)
     ),
+    nonOrthoLimit_
+    (
+        solidProperties_.lookupOrDefault<scalar>("nonOrthoLimit", 0.5)
+    ),
 
     T_
     (
@@ -459,8 +463,8 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
 
     while (pimple.correctNonOrthogonal())
     {
-        const tmp<surfaceVectorField> tGradTf =
-            fvc::interpolate(fvc::grad(T_));
+        const tmp<volVectorField> tGradT = computeInterfaceAwareGradT();
+        const tmp<surfaceVectorField> tGradTf = fvc::interpolate(tGradT());
         const surfaceVectorField& gradTf = tGradTf();
 
         tmp<surfaceScalarField> tNonOrthoFlux
@@ -470,6 +474,14 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
         );
         surfaceScalarField& nonOrthoFlux = tNonOrthoFlux.ref();
 
+        const labelUList& own = mesh.owner();
+        const labelUList& nei = mesh.neighbour();
+        const scalarField& TInt = T_.primitiveField();
+        const scalarField& kFace = kappaFace_.primitiveField();
+        const scalarField& magSf = mesh.magSf().primitiveField();
+        const scalarField& nonOrthDelta =
+            mesh.nonOrthDeltaCoeffs().primitiveField();
+
         scalarField& nofInt = nonOrthoFlux.primitiveFieldRef();
         forAll(nonOrthoMask_, fi)
         {
@@ -477,12 +489,22 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
             {
                 nofInt[fi] = 0;
             }
+            else if (nonOrthoLimit_ >= 0)
+            {
+                const scalar orth =
+                    kFace[fi]*magSf[fi]*nonOrthDelta[fi]
+                   *(TInt[nei[fi]] - TInt[own[fi]]);
+                const scalar cap = nonOrthoLimit_*mag(orth);
+                if (mag(nofInt[fi]) > cap)
+                {
+                    nofInt[fi] = sign(nofInt[fi])*cap;
+                }
+            }
         }
 
         // Tangential anisotropic cross-diffusion on unmasked internal faces
         if (hasAnisoSolid_ && !anisoCrossFaces_.empty())
         {
-            const scalarField& magSf = mesh.magSf().primitiveField();
             const vectorField& gradTInt = gradTf.primitiveField();
             forAll(anisoCrossFaces_, idx)
             {
@@ -492,7 +514,9 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
             }
         }
 
-        // Mask coupled (processor) interfaces & add coupled cross-diffusion
+        // Mask coupled (processor) interfaces & limit non-orthogonal flux
+        const surfaceScalarField::Boundary& nonOrthDeltaBf =
+            mesh.nonOrthDeltaCoeffs().boundaryField();
         forAll(mesh.boundary(), pi)
         {
             const fvPatch& fvp = mesh.boundary()[pi];
@@ -502,12 +526,33 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
             }
             fvsPatchScalarField& nofP = nonOrthoFlux.boundaryFieldRef()[pi];
             const label start = fvp.start();
+            tmp<scalarField> tOwnT;
+            tmp<scalarField> tNeiT;
+            if (nonOrthoLimit_ >= 0)
+            {
+                tOwnT = T_.boundaryField()[pi].patchInternalField();
+                tNeiT = T_.boundaryField()[pi].patchNeighbourField();
+            }
+            const fvsPatchScalarField& kfP = kappaFace_.boundaryField()[pi];
+            const scalarField& magSfP = mesh.magSf().boundaryField()[pi];
+            const scalarField& nodP = nonOrthDeltaBf[pi];
             forAll(nofP, lf)
             {
                 const label bfi = (start + lf) - mesh.nInternalFaces();
                 if (nonOrthoMaskBoundary_[bfi])
                 {
                     nofP[lf] = 0;
+                }
+                else if (nonOrthoLimit_ >= 0)
+                {
+                    const scalar orth =
+                        kfP[lf]*magSfP[lf]*nodP[lf]
+                       *(tNeiT()[lf] - tOwnT()[lf]);
+                    const scalar cap = nonOrthoLimit_*mag(orth);
+                    if (mag(nofP[lf]) > cap)
+                    {
+                        nofP[lf] = sign(nofP[lf])*cap;
+                    }
                 }
             }
         }

@@ -75,6 +75,7 @@ Usage
         includeBuoyancyWork      | Include rho*(U & g) source   | no  | true
         interfaceNonOrthoMask    | Mask interface non-ortho     | no  | true
         kappaJumpMaskRatio       | Solid kappa ratio for mask   | no  | 10
+        nonOrthoLimit            | Non-ortho flux cap (<0 off)  | no  | 0.5
     \endtable
 
     Important fvSchemes / fvSolution settings on region0:
@@ -222,6 +223,7 @@ class monolithicEnergy
         bool includeBuoyancyWork_;
         bool interfaceNonOrthoMask_;
         scalar kappaJumpMaskRatio_;
+        scalar nonOrthoLimit_;
 
         volScalarField T_;
         volVectorField U_;
@@ -284,6 +286,10 @@ class monolithicEnergy
 
         //- Refresh kappaEff_, kappaFace_, phi_, phiCp_, and Sfluid_
         void updateCoefficients();
+
+        //- Compute interface-aware cell gradient of T (avoids fluid-solid
+        //  stencil pollution across high-contrast material interfaces)
+        tmp<volVectorField> computeInterfaceAwareGradT() const;
 
         //- Synchronise T, Tw, he, and thermo properties back to fluid region
         void syncFluidThermo();
