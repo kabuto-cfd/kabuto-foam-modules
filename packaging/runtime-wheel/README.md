@@ -8,9 +8,11 @@ The flow solvers that a case written by Kabuto Meshing runs, as one Python packa
 
 Not on PyPI yet: until this line is gone, a package of that name there is not ours.
 
-It holds ten programs of OPENFOAM® version 14 as the OpenFOAM Foundation publishes it (`foamRun`, `foamMultiRun`,
+It holds twelve programs of OPENFOAM® version 14 as the OpenFOAM Foundation publishes it (`foamRun`, `foamMultiRun`,
 `decomposePar`, `reconstructPar`, `potentialFoam`, `checkMesh`, `foamDictionary`, `foamPostProcess`, `splitMeshRegions`,
-`createZones`), the libraries they load, and Kabuto CFD's add-on libraries (kabuto-foam-modules). Linux on x86-64 with glibc
+`createZones`, `faceAgglomerate`, `viewFactorsGen`), the libraries they load, and Kabuto CFD's add-on libraries and
+utilities (`kabuto-foam-modules`, including `prepMonolithicCHT` and the `monolithicFluid` / `monolithicEnergy` CHT solver
+modules). Linux on x86-64 with glibc
 2.38 or later (Ubuntu 24.04, Debian 13). MPI comes from the `openmpi` package (5.0.11, the one it was tried with). OpenFOAM's ready-made functions
 (`#includeFunc residuals(p, U)`, `streamlinesLine`, `probes`, `Q`, `age` and the like) work too, but for those of chemistry, sprays and several phases. There is no compiler set-up (a `coded` function or condition needs one), no tutorial and
 no other solver in it: for those install the whole of it from openfoam.org. A case that asks for a

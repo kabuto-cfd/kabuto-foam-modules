@@ -25,9 +25,15 @@ class Runtime(unittest.TestCase):
         (self.case / "system").mkdir(parents=True)
         (root / "bin").mkdir()
         (root / "lib").mkdir()
-        for name in ("foamRun", "foamMultiRun", "checkMesh"):
+        for name in ("foamRun", "foamMultiRun", "checkMesh", "prepMonolithicCHT"):
             (root / "bin" / name).write_text("")
-        for name in ("libfluidSolver.so", "libsolidSolver.so", "libbasicFluidSolver.so"):
+        for name in (
+            "libfluidSolver.so",
+            "libsolidSolver.so",
+            "libbasicFluidSolver.so",
+            "libmonolithicFluidSolver.so",
+            "libmonolithicEnergySolver.so",
+        ):
             (root / "lib" / name).write_text("")
         for k, v in (("BIN", root / "bin"), ("LIB", root / "lib")):
             p = mock.patch.object(kr, k, v)
@@ -54,7 +60,7 @@ class Runtime(unittest.TestCase):
         with self.assertRaises(SystemExit) as stop:
             self.start("/x/foamRun", "-case", str(self.case))
         self.assertIn("'incompressibleVoF' is not in kabuto-cfd-runtime", str(stop.exception))
-        self.assertIn("runs: fluid, solid.", str(stop.exception))
+        self.assertIn("runs: fluid, monolithicEnergy, monolithicFluid, solid.", str(stop.exception))
 
     def test_a_solver_it_holds_starts(self):
         self.control("solver fluid;\n")
@@ -63,6 +69,16 @@ class Runtime(unittest.TestCase):
         self.assertEqual(Path(program).name, "foamRun")
         self.assertEqual(env["WM_PROJECT_VERSION"], "14")
         self.assertIn("MPI_BUFFER_SIZE", env)
+
+    def test_monolithic_cht_solvers_and_prep_start(self):
+        self.control("regionSolvers\n{\n    fluid   monolithicFluid;\n    region0 monolithicEnergy;\n}\n")
+        program, argv, env = self.start("/x/foamMultiRun", "-case", str(self.case))
+        self.assertEqual(Path(program).name, "foamMultiRun")
+        self.assertIn("monolithicEnergy", kr.solvers())
+        self.assertIn("monolithicFluid", kr.solvers())
+        prep_prog, prep_argv, _ = self.start("/x/prepMonolithicCHT", "-case", str(self.case))
+        self.assertEqual(Path(prep_prog).name, "prepMonolithicCHT")
+        self.assertEqual(prep_argv[1:], ["-case", str(self.case)])
 
     def test_no_case_is_the_program_s_own_matter(self):
         self.start("/x/foamRun", "-help")
