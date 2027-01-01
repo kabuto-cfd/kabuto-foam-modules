@@ -7,6 +7,10 @@ wclean src/wallFunctions
 wclean src/interpolationSchemes
 wclean src/functionObjects
 wclean src/solverModules/diffusionExchange
+wclean src/solverModules/monolithicFluid
+wclean src/solverModules/monolithicEnergy
+wclean applications/utilities/prepMonolithicCHT
 wclean test/realizableR
 wclean test/wallLaw
 wclean test/sigma
+wclean test/monolithicCHT

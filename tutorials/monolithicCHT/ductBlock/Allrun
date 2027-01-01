@@ -1,0 +1,76 @@
+#!/bin/sh
+# 3-D laminar duct with a heated aluminium block (kappa = 200 W/(m K), Q = 5 W):
+#   1. serial   : 150 SIMPLE iterations; checks heat balance <= 1% and single-mesh T, U
+#   2. parallel : 2-processor cut through the solid-fluid interface; checks same-rank
+#                 decomposition, processor-crossing interface coupling, and serial match
+#   3. restart  : 0 -> 50 -> 150 restart; checks consistency with continuous serial run
+cd "${0%/*}" || exit 1
+
+rm -rf cases results.txt
+mkdir -p cases
+
+MPI_FLAGS=""
+if [ "$(id -u)" -eq 0 ]; then
+    MPI_FLAGS="--allow-run-as-root"
+fi
+MPI_FLAGS="$MPI_FLAGS --oversubscribe"
+
+# 1. Serial run
+d_ser="cases/serial"
+python3 makeCase.py "$d_ser" serial 150
+(
+    cd "$d_ser" \
+    && blockMesh > log.blockMesh 2>&1 \
+    && prepMonolithicCHT > log.prepMonolithicCHT 2>&1 \
+    && foamMultiRun > log.foamMultiRun 2>&1
+) || {
+    echo "Allrun: serial failed (see $d_ser/log.foamMultiRun)" 1>&2
+    exit 1
+}
+
+# 2. Parallel run (2 processors, forced cut through solid-fluid interface)
+d_par="cases/parallel"
+python3 makeCase.py "$d_par" parallel 150
+(
+    cd "$d_par" \
+    && blockMesh > log.blockMesh 2>&1 \
+    && prepMonolithicCHT > log.prepMonolithicCHT 2>&1 \
+    && python3 ../../makeCase.py . parallel_decomp 150 \
+    && decomposePar -force > log.decomposePar.region0 2>&1 \
+    && prepMonolithicCHT -decomposeMap > log.prepMonolithicCHT.map 2>&1 \
+    && cp system/decomposeParDict system/decomposeParDict.region0 \
+    && cp system/fluid/decomposeParDict system/decomposeParDict \
+    && decomposePar -region fluid > log.decomposePar.fluid 2>&1 \
+    && mv system/decomposeParDict.region0 system/decomposeParDict \
+    && mpirun $MPI_FLAGS -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1 \
+    && reconstructPar -latestTime > log.reconstructPar 2>&1
+) || {
+    echo "Allrun: parallel failed (see $d_par/log.foamMultiRun)" 1>&2
+    exit 1
+}
+
+# 3. Restart run (0 -> 50, then 50 -> 150)
+d_rst="cases/restart"
+python3 makeCase.py "$d_rst" restart 50
+(
+    cd "$d_rst" \
+    && blockMesh > log.blockMesh 2>&1 \
+    && prepMonolithicCHT > log.prepMonolithicCHT 2>&1 \
+    && foamMultiRun > log.foamMultiRun.part1 2>&1
+) || {
+    echo "Allrun: restart part 1 failed" 1>&2
+    exit 1
+}
+python3 makeCase.py "$d_rst" restart_cont 150
+(
+    cd "$d_rst" \
+    && foamMultiRun > log.foamMultiRun.part2 2>&1
+) || {
+    echo "Allrun: restart part 2 failed" 1>&2
+    exit 1
+}
+
+python3 check.py "$d_ser" "$d_par" "$d_rst" > results.txt
+rc=$?
+cat results.txt
+exit $rc
