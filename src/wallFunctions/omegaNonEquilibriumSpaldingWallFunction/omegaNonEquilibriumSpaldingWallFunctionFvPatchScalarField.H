@@ -68,7 +68,8 @@ namespace Foam
 {
 
 /*---------------------------------------------------------------------------*\
-                    Class omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField Declaration
+       Class omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField
+                                 Declaration
 \*---------------------------------------------------------------------------*/
 
 class omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField
@@ -108,13 +109,20 @@ public:
         //- Construct by mapping given onto a new patch
         omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField
         (
-            const omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField& ptf,
+            const omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField&
+                ptf,
             const fvPatch& p,
             const DimensionedField<scalar, fvMesh>& iF,
             const fieldMapper& mapper
         )
         :
-            omegaNonEquilibriumWallFunctionFvPatchScalarField(ptf, p, iF, mapper)
+            omegaNonEquilibriumWallFunctionFvPatchScalarField
+            (
+                ptf,
+                p,
+                iF,
+                mapper
+            )
         {}
 
         //- Disallow copy without setting internal field reference
@@ -126,7 +134,8 @@ public:
         //- Copy constructor setting internal field reference
         omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField
         (
-            const omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField& wfpsf,
+            const omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField&
+                wfpsf,
             const DimensionedField<scalar, fvMesh>& iF
         )
         :
@@ -141,7 +150,11 @@ public:
         {
             return tmp<fvPatchScalarField>
             (
-                new omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField(*this, iF)
+                new omegaNonEquilibriumSpaldingWallFunctionFvPatchScalarField
+                (
+                    *this,
+                    iF
+                )
             );
         }
 

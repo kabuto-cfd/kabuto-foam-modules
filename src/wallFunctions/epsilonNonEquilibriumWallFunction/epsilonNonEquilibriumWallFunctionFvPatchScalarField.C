@@ -101,7 +101,8 @@ Foam::epsilonNonEquilibriumWallFunctionFvPatchScalarField::calculate
 }
 
 
-void Foam::epsilonNonEquilibriumWallFunctionFvPatchScalarField::updateCoeffsMaster()
+void Foam::epsilonNonEquilibriumWallFunctionFvPatchScalarField::
+updateCoeffsMaster()
 {
     if (patch().index() != masterPatchIndex())
     {
@@ -134,11 +135,18 @@ void Foam::epsilonNonEquilibriumWallFunctionFvPatchScalarField::updateCoeffsMast
     PtrList<scalarField> epsilonPfs(epsilonBf.size());
     forAll(epsilonBf, patchi)
     {
-        if (isA<epsilonNonEquilibriumWallFunctionFvPatchScalarField>(epsilonBf[patchi]))
+        if
+        (
+            isA<epsilonNonEquilibriumWallFunctionFvPatchScalarField>
+            (
+                epsilonBf[patchi]
+            )
+        )
         {
-            const epsilonNonEquilibriumWallFunctionFvPatchScalarField& epsilonPf =
-                refCast<const epsilonNonEquilibriumWallFunctionFvPatchScalarField>
-                (epsilonBf[patchi]);
+            typedef epsilonNonEquilibriumWallFunctionFvPatchScalarField
+                wallFuncType;
+            const wallFuncType& epsilonPf =
+                refCast<const wallFuncType>(epsilonBf[patchi]);
 
             Pair<tmp<scalarField>> GandEpsilon = epsilonPf.calculate(mtm);
 
@@ -161,7 +169,8 @@ void Foam::epsilonNonEquilibriumWallFunctionFvPatchScalarField::updateCoeffsMast
 }
 
 
-void Foam::epsilonNonEquilibriumWallFunctionFvPatchScalarField::manipulateMatrixMaster
+void Foam::epsilonNonEquilibriumWallFunctionFvPatchScalarField::
+manipulateMatrixMaster
 (
     fvMatrix<scalar>& matrix
 )

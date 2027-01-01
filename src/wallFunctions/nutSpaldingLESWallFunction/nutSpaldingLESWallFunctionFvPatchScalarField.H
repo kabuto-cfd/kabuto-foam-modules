@@ -133,14 +133,14 @@ Description
 
 Usage
     \table
-        Property    | Description                                | Required | Default
-        sampleLayer | cell layer of the input velocity (1 = wall cell) | no | 1
-        Tf          | time scale of the input filter [s], 0: none, auto | no | auto
-        TfCrossings | wall-cell crossing times per Tf (Tf auto)  | no       | 4
-        nutFloor    | floor nut in the wall-modelled layer       | no       | no
-        kappa       | von Karman constant                        | no       | 0.41
-        E           | log-law constant                           | no       | 9.8
-        Uf          | filtered input velocity (written, restart) | no       |
+        Property    | Description                            | Req'd | Default
+        sampleLayer | cell layer for input U (1 = wall cell) | no    | 1
+        Tf          | input filter time scale [s] (0/auto)   | no    | auto
+        TfCrossings | wall-cell crossing times per Tf (auto) | no    | 4
+        nutFloor    | floor nut in the wall-modelled layer   | no    | no
+        kappa       | von Karman constant                    | no    | 0.41
+        E           | log-law constant                       | no    | 9.8
+        Uf          | filtered input U (written, restart)    | no    |
     \endtable
 
     In 0/nut, with libs ("libkabutoWallFunctions.so"); in system/controlDict:

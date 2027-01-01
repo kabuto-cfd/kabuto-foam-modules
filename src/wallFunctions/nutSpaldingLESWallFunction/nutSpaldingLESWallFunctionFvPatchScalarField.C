@@ -27,6 +27,24 @@ License
 #include "volFields.H"
 #include "addToRunTimeSelectionTable.H"
 
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace
+{
+
+// Distance of a cell centre from the wall plane of a patch face
+Foam::scalar wallNormalDistance
+(
+    const Foam::vector& cellCentre,
+    const Foam::vector& faceCentre,
+    const Foam::vector& faceNormal
+)
+{
+    return Foam::max(-((cellCentre - faceCentre) & faceNormal), Foam::small);
+}
+
+} // End anonymous namespace
+
 // * * * * * * * * * * * * * Private Member Functions  * * * * * * * * * * * //
 
 void Foam::nutSpaldingLESWallFunctionFvPatchScalarField::calcSampling() const
@@ -59,14 +77,8 @@ void Foam::nutSpaldingLESWallFunctionFvPatchScalarField::calcSampling() const
         label celli = faceCells[i];
         label entryFace = patch().start() + i;
 
-        // Distance of a cell centre from the wall plane of face i
-        auto yWall = [&](const label c)
-        {
-            return max(-((C[c] - Cf[i]) & nf[i]), small);
-        };
-
         layerCells_[0][i] = celli;
-        layerY_[0][i] = yWall(celli);
+        layerY_[0][i] = wallNormalDistance(C[celli], Cf[i], nf[i]);
         sampleCells_[i] = celli;
 
         for (label layer = 2; layer <= nWalk(); layer++)
@@ -106,14 +118,14 @@ void Foam::nutSpaldingLESWallFunctionFvPatchScalarField::calcSampling() const
             entryFace = best;
 
             layerCells_[layer - 1][i] = celli;
-            layerY_[layer - 1][i] = yWall(celli);
+            layerY_[layer - 1][i] = wallNormalDistance(C[celli], Cf[i], nf[i]);
             if (layer <= sampleLayer_)
             {
                 sampleCells_[i] = celli;
             }
         }
 
-        ySample_[i] = yWall(sampleCells_[i]);
+        ySample_[i] = wallNormalDistance(C[sampleCells_[i]], Cf[i], nf[i]);
     }
 
     sampled_ = true;

@@ -73,7 +73,8 @@ namespace Foam
 class momentumTransportModel;
 
 /*---------------------------------------------------------------------------*\
-            Class epsilonNonEquilibriumWallFunctionFvPatchScalarField Declaration
+          Class epsilonNonEquilibriumWallFunctionFvPatchScalarField
+                                 Declaration
 \*---------------------------------------------------------------------------*/
 
 class epsilonNonEquilibriumWallFunctionFvPatchScalarField
@@ -162,7 +163,11 @@ public:
         {
             return tmp<fvPatchScalarField>
             (
-                new epsilonNonEquilibriumWallFunctionFvPatchScalarField(*this, iF)
+                new epsilonNonEquilibriumWallFunctionFvPatchScalarField
+                (
+                    *this,
+                    iF
+                )
             );
         }
 

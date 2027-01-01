@@ -27,6 +27,23 @@ License
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
+namespace
+{
+
+bool exceedsNonOrtho
+(
+    const Foam::vector& d,
+    const Foam::vector& s,
+    const Foam::scalar cosMax
+)
+{
+    return (d & s) < cosMax*Foam::mag(d)*Foam::mag(s);
+}
+
+} // End anonymous namespace
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
 Foam::labelList Foam::wallLayerIndex(const fvMesh& mesh, const label nMax)
 {
     const label far = nMax + 1;
@@ -70,7 +87,9 @@ Foam::labelList Foam::wallLayerIndex(const fvMesh& mesh, const label nMax)
                 forAll(pp, i)
                 {
                     const label celli = pp.faceCells()[i];
-                    const label nl = nbrLayer[pp.start() + i - mesh.nInternalFaces()];
+                    const label bFacei =
+                        pp.start() + i - mesh.nInternalFaces();
+                    const label nl = nbrLayer[bFacei];
                     if (nl == k && layer[celli] > k)
                     {
                         next[celli] = min(next[celli], k + 1);
@@ -250,19 +269,24 @@ const Foam::surfaceScalarField& Foam::wallLayerBlendingFactor
     {
         const vectorField& C = mesh.cellCentres();
         const vectorField& Sf = mesh.faceAreas();
-        const scalar cosMax = Foam::cos(maxNonOrtho*constant::mathematical::pi/180);
+        const scalar cosMax =
+            Foam::cos(maxNonOrtho*constant::mathematical::pi/180);
 
         pointField nbrC(nBnd);
         syncTools::swapBoundaryCellPositions(mesh, C, nbrC);
 
         boolList bad(mesh.nCells(), false);
-        auto check = [&](const vector& d, const vector& s)
-        {
-            return (d & s) < cosMax*mag(d)*mag(s);
-        };
         forAll(nei, facei)
         {
-            if (check(C[nei[facei]] - C[own[facei]], Sf[facei]))
+            if
+            (
+                exceedsNonOrtho
+                (
+                    C[nei[facei]] - C[own[facei]],
+                    Sf[facei],
+                    cosMax
+                )
+            )
             {
                 bad[own[facei]] = true;
                 bad[nei[facei]] = true;
@@ -277,7 +301,15 @@ const Foam::surfaceScalarField& Foam::wallLayerBlendingFactor
                 {
                     const label facei = pp.start() + i;
                     const label celli = pp.faceCells()[i];
-                    if (check(nbrC[facei - nInt] - C[celli], Sf[facei]))
+                    if
+                    (
+                        exceedsNonOrtho
+                        (
+                            nbrC[facei - nInt] - C[celli],
+                            Sf[facei],
+                            cosMax
+                        )
+                    )
                     {
                         bad[celli] = true;
                     }

@@ -68,7 +68,8 @@ namespace Foam
 {
 
 /*---------------------------------------------------------------------------*\
-                    Class epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField Declaration
+      Class epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField
+                                 Declaration
 \*---------------------------------------------------------------------------*/
 
 class epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField
@@ -108,13 +109,20 @@ public:
         //- Construct by mapping given onto a new patch
         epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField
         (
-            const epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField& ptf,
+            const epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField&
+                ptf,
             const fvPatch& p,
             const DimensionedField<scalar, fvMesh>& iF,
             const fieldMapper& mapper
         )
         :
-            epsilonNonEquilibriumWallFunctionFvPatchScalarField(ptf, p, iF, mapper)
+            epsilonNonEquilibriumWallFunctionFvPatchScalarField
+            (
+                ptf,
+                p,
+                iF,
+                mapper
+            )
         {}
 
         //- Disallow copy without setting internal field reference
@@ -126,7 +134,8 @@ public:
         //- Copy constructor setting internal field reference
         epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField
         (
-            const epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField& wfpsf,
+            const epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField&
+                wfpsf,
             const DimensionedField<scalar, fvMesh>& iF
         )
         :
@@ -141,7 +150,11 @@ public:
         {
             return tmp<fvPatchScalarField>
             (
-                new epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField(*this, iF)
+                new epsilonNonEquilibriumSpaldingWallFunctionFvPatchScalarField
+                (
+                    *this,
+                    iF
+                )
             );
         }
 

@@ -49,12 +49,12 @@ Description
     sub-grid model such as a pore-network model and is zero in the cells the
     particles cannot cross.
 
-    D, kExchange and source are read as fields from the start time directory; where a
-    field file is absent the uniform value of constant/physicalProperties is
-    used. Cells with D = 0 are impermeable when D is interpolated to the faces
-    with the harmonic scheme (a face is closed as soon as one of its two cells
-    is closed, and a jump of D between two cells is handled as two resistances
-    in series):
+    D, kExchange and source are read as fields from the start time directory;
+    where a field file is absent the uniform value of
+    constant/physicalProperties is used. Cells with D = 0 are impermeable when
+    D is interpolated to the faces with the harmonic scheme (a face is closed
+    as soon as one of its two cells is closed, and a jump of D between two
+    cells is handled as two resistances in series):
 
         laplacianSchemes { laplacian(D,C) Gauss harmonic corrected; }
 
@@ -73,13 +73,13 @@ Usage
 
     constant/physicalProperties:
     \table
-        Property  | Description                                  | Req'd | Default
-        Cref      | Function1 of time, value of the reservoir    | yes   |
-        D         | uniform diffusivity [m^2/s], if no field D   | if no field |
-        kExchange | uniform exchange rate [1/s], if no field     | no    | 0
-        source    | uniform source [C/s], if no field            | no    | 0
-        Dmin      | floor of the diffusivity [m^2/s]             | no    | 1e-30
-        field     | name of the solved field                     | no    | C
+        Property  | Description                               | Req'd | Default
+        Cref      | Function1 of time, value of the reservoir | yes   |
+        D         | uniform diffusivity [m^2/s], if no field  | if no field |
+        kExchange | uniform exchange rate [1/s], if no field  | no    | 0
+        source    | uniform source [C/s], if no field         | no    | 0
+        Dmin      | floor of the diffusivity [m^2/s]          | no    | 1e-30
+        field     | name of the solved field                  | no    | C
     \endtable
 
     Example:

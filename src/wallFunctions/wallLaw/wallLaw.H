@@ -182,6 +182,21 @@ inline scalar spaldingNutByNu
 }
 
 
+//- Residual f(uTau) = y uTau/nu - y+(U/uTau), monotonically increasing in uTau
+inline scalar spaldingResidual
+(
+    const scalar uTau,
+    const scalar U,
+    const scalar y,
+    const scalar nu,
+    const scalar kappa,
+    const scalar E
+)
+{
+    return y*uTau/nu - spaldingYPlus(U/uTau, kappa, E);
+}
+
+
 //- Friction velocity from Spalding's law for a velocity U at distance y
 //  (bisection-safeguarded Newton; 0 for U <= 0)
 inline scalar spaldingUTau
@@ -198,16 +213,15 @@ inline scalar spaldingUTau
         return 0;
     }
 
-    // f(uTau) = y uTau/nu - y+(U/uTau) increases monotonically with uTau
-    auto f = [&](const scalar uTau)
-    {
-        return y*uTau/nu - spaldingYPlus(U/uTau, kappa, E);
-    };
-
     // Laminar estimate: there y+ = U+ <= Spalding's y+(U+), so f <= 0
     scalar lo = Foam::sqrt(nu*U/y);
     scalar hi = 2*lo;
-    for (label i = 0; i < 200 && f(hi) < 0; i++)
+    for
+    (
+        label i = 0;
+        i < 200 && spaldingResidual(hi, U, y, nu, kappa, E) < 0;
+        i++
+    )
     {
         lo = hi;
         hi *= 2;
@@ -216,7 +230,7 @@ inline scalar spaldingUTau
     scalar uTau = 0.5*(lo + hi);
     for (label i = 0; i < 200; i++)
     {
-        const scalar fu = f(uTau);
+        const scalar fu = spaldingResidual(uTau, U, y, nu, kappa, E);
         if (fu < 0)
         {
             lo = uTau;

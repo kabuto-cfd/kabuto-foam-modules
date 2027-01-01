@@ -52,6 +52,13 @@ symmTensor rotated(const vector& lambda)
     return symm(Q & D & Q.T());
 }
 
+// Small linear congruential generator: the same numbers everywhere
+scalar nextRand(unsigned long long& seed)
+{
+    seed = seed*6364136223846793005ULL + 1442695040888963407ULL;
+    return scalar(seed >> 11)/scalar(1ULL << 53)*2 - 1;
+}
+
 } // End anonymous namespace
 
 
@@ -137,18 +144,20 @@ int main()
 
     Info<< "10000 random tensors" << nl;
     {
-        // Small linear congruential generator: the same numbers everywhere
         unsigned long long seed = 12345;
-        auto rnd = [&seed]()
-        {
-            seed = seed*6364136223846793005ULL + 1442695040888963407ULL;
-            return scalar(seed >> 11)/scalar(1ULL << 53)*2 - 1;
-        };
 
         label nClipped = 0, nBad = 0;
         for (label i = 0; i < 10000; i++)
         {
-            const symmTensor r0(rnd(), rnd(), rnd(), rnd(), rnd(), rnd());
+            const symmTensor r0
+            (
+                nextRand(seed),
+                nextRand(seed),
+                nextRand(seed),
+                nextRand(seed),
+                nextRand(seed),
+                nextRand(seed)
+            );
             symmTensor r = r0;
             const bool clipped = fv::realizableR::clip(r, minEig, relEig);
             const scalar floor = max(minEig, relEig*max(tr(r0), 0)/3);
