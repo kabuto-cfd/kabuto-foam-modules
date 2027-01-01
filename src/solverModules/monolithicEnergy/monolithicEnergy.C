@@ -292,6 +292,34 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
         dimensionedScalar(dimPower/(dimVolume*dimTemperature), 0)
     ),
 
+    shellSu_
+    (
+        IOobject
+        (
+            "shellSu",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/dimVolume, 0)
+    ),
+
+    shellSp_
+    (
+        IOobject
+        (
+            "shellSp",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/(dimVolume*dimTemperature), 0)
+    ),
+
     phi_
     (
         IOobject
@@ -486,6 +514,23 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
             const vector& kv = kappaSolidVec_[c];
             kCell[c] = (kv.x() + kv.y() + kv.z())/3;
             rcCell[c] = rhoCSolid_[c];
+        }
+    }
+
+    if (solidProperties_.found("shells"))
+    {
+        const dictionary& shellsDict = solidProperties_.subDict("shells");
+        DynamicList<monolithicShellRegion*> sList;
+        forAllConstIter(dictionary, shellsDict, iter)
+        {
+            const word& sName = iter().keyword();
+            const dictionary& sDict = iter().dict();
+            sList.append(new monolithicShellRegion(mesh, sName, sDict, T_));
+        }
+        shells_.setSize(sList.size());
+        forAll(sList, i)
+        {
+            shells_.set(i, sList[i]);
         }
     }
 
@@ -690,6 +735,21 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
             }
         }
 
+        shellSu_ = dimensionedScalar(shellSu_.dimensions(), 0);
+        shellSp_ = dimensionedScalar(shellSp_.dimensions(), 0);
+        forAll(shells_, si)
+        {
+            shells_[si].solveAndCouple
+            (
+                T_,
+                isSolid_,
+                kappaEff_,
+                kappaSolidVec_,
+                shellSu_,
+                shellSp_
+            );
+        }
+
         fvScalarMatrix TEqn
         (
             fvm::ddt(rhoC_, T_)
@@ -700,6 +760,8 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
           + Sfluid_
           + radSu_
           + fvm::Sp(radSp_, T_)
+          + shellSu_
+          + fvm::Sp(shellSp_, T_)
           + fvc::div(nonOrthoFlux)
           + fvModels().source(rhoC_, T_)
         );
@@ -715,6 +777,18 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
 
     // Optional explicit field relaxation (safe for high-k metals)
     T_.relax();
+
+    forAll(shells_, si)
+    {
+        shells_[si].postUpdate
+        (
+            T_,
+            isSolid_,
+            kappaEff_,
+            kappaSolidVec_,
+            runTime.writeTime() || runTime.timeIndex() <= 1
+        );
+    }
 
     syncFluidThermo();
 }

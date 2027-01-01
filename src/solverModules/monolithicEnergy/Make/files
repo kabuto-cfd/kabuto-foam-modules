@@ -1,4 +1,5 @@
 monolithicThermophysicalTransport.C
+monolithicShellRegion.C
 monolithicEnergyAddressing.C
 monolithicEnergyCoefficients.C
 monolithicEnergyRadiation.C

@@ -295,6 +295,11 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
         }
     }
 
+    forAll(shells_, si)
+    {
+        shells_[si].zeroDecoupledKappa(kappaFace_);
+    }
+
     // 3. Mass flux phi_ [kg/s] and convective flux phiCp_ [W/K]
     phi_ = dimensionedScalar(phi_.dimensions(), 0);
     phiCp_ = dimensionedScalar(phiCp_.dimensions(), 0);

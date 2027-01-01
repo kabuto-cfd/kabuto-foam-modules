@@ -79,6 +79,7 @@ Usage
         qrName                   | Fluid radiation flux field   | no  | qr
         qrRelax                  | Interface qr relaxation      | no  | 1
         radLinearizationEmissivity| Implicit 4*e*sigma*T^3 stab | no  | 0.5
+        shells                   | Dict of 0-thickness shells   | no  |
     \endtable
 
     Important fvSchemes / fvSolution settings on region0:
@@ -115,8 +116,10 @@ SourceFiles
     monolithicEnergyAddressing.C
     monolithicEnergyCoefficients.C
     monolithicEnergyRadiation.C
+    monolithicShellRegion.C
     monolithicThermophysicalTransport.C
     monolithicInterfaceMath.H
+    monolithicShellMath.H
 
 \*---------------------------------------------------------------------------*/
 
@@ -129,6 +132,7 @@ SourceFiles
 #include "Function1.H"
 #include "radiationModel.H"
 #include "monolithicThermophysicalTransport.H"
+#include "monolithicShellRegion.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -252,6 +256,8 @@ class monolithicEnergy
         volScalarField qr_;
         volScalarField radSu_;
         volScalarField radSp_;
+        volScalarField shellSu_;
+        volScalarField shellSp_;
         surfaceScalarField phi_;
         surfaceScalarField phiCp_;
         surfaceScalarField kappaFace_;
@@ -262,6 +268,7 @@ class monolithicEnergy
         bool radiationActive_;
         bool rhoCInitialised_;
         scalarField qrIface_;
+        PtrList<monolithicShellRegion> shells_;
 
         boolList isSolid_;
         vectorField kappaSolidVec_;
