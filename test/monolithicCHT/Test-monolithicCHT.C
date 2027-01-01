@@ -3,116 +3,164 @@
   Copyright (C) 2026-2027 Kabuto CFD
 -------------------------------------------------------------------------------
 License
-    This file is part of kabuto-foam-modules, add-on libraries for OpenFOAM.
-    GPL-3.0-or-later.
+    This file is part of kabuto-foam-modules, add-on libraries for OpenFOAM,
+    distributed under the GNU General Public License version 3 or later.
+
+Application
+    Test-monolithicCHT
 
 Description
-    Standalone unit tests for Layer 1 monolithic CHT interface math helpers
-    (monolithicInterfaceMath.H). Exits 0 on pass, 1 on failure.
+    Unit tests for the point-wise monolithic CHT interface math helpers
+    (src/solverModules/monolithicEnergy/monolithicInterfaceMath.H).
+    Exits with status 1 on a failure.
+
 \*---------------------------------------------------------------------------*/
 
 #include "monolithicInterfaceMath.H"
-#include <cmath>
-#include <iostream>
+#include "IOstreams.H"
 
+using namespace Foam;
 using namespace Foam::monolithicCHT;
 
 namespace
 {
 
-int failures = 0;
+label nFailed = 0;
 
-void checkNear(const char* name, double actual, double expected, double relTol = 1e-12)
+void checkNear
+(
+    const char* name,
+    const scalar actual,
+    const scalar expected,
+    const scalar relTol = 1e-12
+)
 {
-    const double scale = std::max(std::abs(expected), 1.0);
-    const double err = std::abs(actual - expected);
-    if (err > relTol*scale)
+    const scalar scale = max(mag(expected), scalar(1));
+    const scalar err = mag(actual - expected);
+    const bool ok = (err <= relTol*scale);
+    Info<< (ok ? "    ok    " : "    FAIL  ") << name;
+    if (!ok)
     {
-        std::cerr << "FAIL [" << name << "]: actual=" << actual
-                  << " expected=" << expected << " err=" << err << "\n";
-        failures++;
+        Info<< " (actual=" << actual << " expected=" << expected
+            << " err=" << err << ")";
+        nFailed++;
     }
+    Info<< nl;
 }
 
-void checkBool(const char* name, bool actual, bool expected)
+
+void checkBool(const char* name, const bool actual, const bool expected)
 {
-    if (actual != expected)
+    const bool ok = (actual == expected);
+    Info<< (ok ? "    ok    " : "    FAIL  ") << name;
+    if (!ok)
     {
-        std::cerr << "FAIL [" << name << "]: actual=" << actual
-                  << " expected=" << expected << "\n";
-        failures++;
+        Info<< " (actual=" << actual << " expected=" << expected << ")";
+        nFailed++;
     }
+    Info<< nl;
 }
 
-} // namespace
+} // End anonymous namespace
+
 
 int main()
 {
-    // 1. Harmonic conductivity: uniform, midpoint, weighted, and closed-cell floor
-    checkNear("harmonic_uniform", harmonicConductivity(0.5, 200.0, 200.0), 200.0);
-    checkNear("harmonic_midpoint_Al_air",
-              harmonicConductivity(0.5, 200.0, 0.025),
-              2.0*200.0*0.025/(200.0 + 0.025));
-    checkNear("harmonic_weighted",
-              harmonicConductivity(0.25, 100.0, 10.0),
-              (100.0*10.0)/(0.75*100.0 + 0.25*10.0));
-    checkNear("harmonic_zero_floor", harmonicConductivity(0.5, 200.0, 0.0), 2e-30, 1e-9);
+    Info<< "Test-monolithicCHT:" << nl;
 
-    // 2. Orthotropic (PCB) normal conductivity & tangential cross-diffusion vector
-    //    PCB: 20 W/(m K) in-plane (x, y), 0.4 W/(m K) through-plane (z)
-    checkNear("aniso_normal_x", normalConductivity(20.0, 20.0, 0.4, 1.0, 0.0, 0.0), 20.0);
-    checkNear("aniso_normal_z", normalConductivity(20.0, 20.0, 0.4, 0.0, 0.0, 1.0), 0.4);
-    const double invSqrt2 = 1.0/std::sqrt(2.0);
-    checkNear("aniso_normal_45deg_xz",
-              normalConductivity(20.0, 20.0, 0.4, invSqrt2, 0.0, invSqrt2),
-              0.5*(20.0 + 0.4));
+    // 1. Harmonic conductivity: uniform, midpoint, weighted, and closed floor
+    checkNear("harmonic_uniform", harmonicConductivity(0.5, 200, 200), 200);
+    checkNear
+    (
+        "harmonic_midpoint_Al_air",
+        harmonicConductivity(0.5, 200, 0.025),
+        2*200*0.025/(200 + 0.025)
+    );
+    checkNear
+    (
+        "harmonic_weighted",
+        harmonicConductivity(0.25, 100, 10),
+        (100*10)/(0.75*100 + 0.25*10)
+    );
+    checkNear
+    (
+        "harmonic_zero_floor",
+        harmonicConductivity(0.5, 200, 0),
+        2e-30,
+        1e-9
+    );
 
-    double tx = 0.0, ty = 0.0, tz = 0.0;
-    anisoTangentialVector(20.0, 20.0, 0.4, 0.0, 0.0, 1.0, tx, ty, tz);
-    checkNear("aniso_tangential_axis_aligned_x", tx, 0.0);
-    checkNear("aniso_tangential_axis_aligned_y", ty, 0.0);
-    checkNear("aniso_tangential_axis_aligned_z", tz, 0.0);
+    // 2. Orthotropic (PCB) normal conductivity & tangential cross-diffusion
+    const vector Kpcb(20, 20, 0.4);
+    checkNear("aniso_normal_x", normalConductivity(Kpcb, vector(1, 0, 0)), 20);
+    checkNear("aniso_normal_z", normalConductivity(Kpcb, vector(0, 0, 1)), 0.4);
 
-    anisoTangentialVector(20.0, 20.0, 0.4, invSqrt2, 0.0, invSqrt2, tx, ty, tz);
-    // t_K must be orthogonal to n and satisfy K*n = kappa_n*n + t_K
-    const double kn45 = normalConductivity(20.0, 20.0, 0.4, invSqrt2, 0.0, invSqrt2);
-    checkNear("aniso_tangential_orthogonal", tx*invSqrt2 + tz*invSqrt2, 0.0);
-    checkNear("aniso_reconstruct_Kn_x", kn45*invSqrt2 + tx, 20.0*invSqrt2);
-    checkNear("aniso_reconstruct_Kn_z", kn45*invSqrt2 + tz, 0.4*invSqrt2);
+    const scalar invSqrt2 = scalar(1)/Foam::sqrt(scalar(2));
+    const vector n45(invSqrt2, 0, invSqrt2);
+    checkNear
+    (
+        "aniso_normal_45deg_xz",
+        normalConductivity(Kpcb, n45),
+        0.5*(20 + 0.4)
+    );
 
-    // 3. Series conductance and wall temperature continuity (Al 200 vs air 0.026)
-    const double df = 1e-4, ds = 2e-3, kf = 0.026, ks = 200.0;
-    const double Gf = seriesConductance(df, kf, ds, ks, 0.0);
-    const double Kf = kf/df;
-    const double Ks = ks/ds;
-    checkNear("series_Gf_no_Rc", Gf, 1.0/(1.0/Kf + 1.0/Ks));
+    const vector tAxis = anisoTangentialVector(Kpcb, vector(0, 0, 1));
+    checkNear("aniso_tangential_axis_aligned_x", tAxis.x(), 0);
+    checkNear("aniso_tangential_axis_aligned_y", tAxis.y(), 0);
+    checkNear("aniso_tangential_axis_aligned_z", tAxis.z(), 0);
 
-    const double Tf = 300.0, Ts = 400.0;
-    const double Tw = interfaceWallTemperature(Tf, Ts, df, kf, Gf);
-    const double Tw_exact = (Kf*Tf + Ks*Ts)/(Kf + Ks);
-    checkNear("Tw_matches_Robin_exact", Tw, Tw_exact);
+    const vector t45 = anisoTangentialVector(Kpcb, n45);
+    const scalar kn45 = normalConductivity(Kpcb, n45);
+    checkNear("aniso_tangential_orthogonal", t45 & n45, 0);
+    checkNear("aniso_reconstruct_Kn_x", kn45*n45.x() + t45.x(), 20*invSqrt2);
+    checkNear("aniso_reconstruct_Kn_z", kn45*n45.z() + t45.z(), 0.4*invSqrt2);
+
+    // 3. Series conductance & wall temperature continuity (Al 200 vs air)
+    const scalar df = 1e-4;
+    const scalar ds = 2e-3;
+    const scalar kf = 0.026;
+    const scalar ks = 200;
+    const scalar Gf = seriesConductance(df, kf, ds, ks, 0);
+    const scalar Kf = kf/df;
+    const scalar Ks = ks/ds;
+    checkNear("series_Gf_no_Rc", Gf, scalar(1)/(scalar(1)/Kf + scalar(1)/Ks));
+
+    const scalar Tf = 300;
+    const scalar Ts = 400;
+    const scalar Tw = interfaceWallTemperature(Tf, Ts, df, kf, Gf);
+    const scalar TwExact = (Kf*Tf + Ks*Ts)/(Kf + Ks);
+    checkNear("Tw_matches_Robin_exact", Tw, TwExact);
     checkNear("flux_continuity_fluid", Kf*(Tw - Tf), Gf*(Ts - Tf), 1e-11);
     checkNear("flux_continuity_solid", Ks*(Ts - Tw), Gf*(Ts - Tf), 1e-11);
 
-    // 4. Contact resistance Rc > 0 (both solid-fluid and solid-solid)
-    const double Rc = 5e-4; // [m^2 K / W] (typical TIM pad)
-    const double Gf_rc = seriesConductance(df, kf, ds, ks, Rc);
-    checkNear("series_Gf_with_Rc", Gf_rc, 1.0/(df/kf + ds/ks + Rc));
-    const double Tw_f = interfaceWallTemperature(Tf, Ts, df, kf, Gf_rc);
-    const double q_rc = Gf_rc*(Ts - Tf);
-    const double Tw_s = Ts - (ds/ks)*q_rc;
-    checkNear("contact_temp_jump", Tw_s - Tw_f, q_rc*Rc, 1e-11);
+    // 4. Contact resistance Rc > 0
+    const scalar Rc = 5e-4;
+    const scalar GfRc = seriesConductance(df, kf, ds, ks, Rc);
+    checkNear("series_Gf_with_Rc", GfRc, scalar(1)/(df/kf + ds/ks + Rc));
+    const scalar TwF = interfaceWallTemperature(Tf, Ts, df, kf, GfRc);
+    const scalar qRc = GfRc*(Ts - Tf);
+    const scalar TwS = Ts - (ds/ks)*qRc;
+    checkNear("contact_temp_jump", TwS - TwF, qRc*Rc, 1e-11);
 
     // 5. High-contrast conductivity jump mask
-    checkBool("jump_mask_Al_TIM", shouldMaskKappaJump(200.0, 1.5, 10.0), true);
-    checkBool("jump_mask_Al_Cu", shouldMaskKappaJump(200.0, 400.0, 10.0), false);
-    checkBool("jump_mask_exact_threshold", shouldMaskKappaJump(100.0, 10.0, 10.0), true);
+    checkBool("jump_mask_Al_TIM", shouldMaskKappaJump(200, 1.5, 10), true);
+    checkBool("jump_mask_Al_Cu", shouldMaskKappaJump(200, 400, 10), false);
+    checkBool
+    (
+        "jump_mask_exact_threshold",
+        shouldMaskKappaJump(100, 10, 10),
+        true
+    );
 
-    if (failures > 0)
+    if (nFailed > 0)
     {
-        std::cerr << "Test-monolithicCHT: " << failures << " failure(s)\n";
+        Info<< "Test-monolithicCHT: " << nFailed << " failure(s)" << nl;
         return 1;
     }
-    std::cout << "Test-monolithicCHT: all checks passed\n";
+
+    Info<< "Test-monolithicCHT: all checks passed" << nl;
     return 0;
 }
+
+
+// ************************************************************************* //

@@ -43,7 +43,8 @@ Usage
         region0     monolithicEnergy
     );
     \endverbatim
-    (foamMultiRun loads libmonolithicFluidSolver.so by that name; no libs entry.)
+    (foamMultiRun loads libmonolithicFluidSolver.so by that name;
+    no libs entry is required.)
 
 SourceFiles
     monolithicFluid.C

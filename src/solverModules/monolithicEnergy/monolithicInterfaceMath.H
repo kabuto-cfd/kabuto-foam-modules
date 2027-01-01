@@ -15,27 +15,33 @@ License
     FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
     details.
 
-    You should have received a copy of the GNU General Public License
-    along with it.  If not, see <http://www.gnu.org/licenses/>.
+    You should have received a copy of the GNU General Public License along
+    with it.  If not, see <http://www.gnu.org/licenses/>.
+
+Namespace
+    Foam::monolithicCHT
 
 Description
-    Pure, OpenFOAM-version-independent point-wise math helpers (Layer 1) for
-    monolithic conjugate heat transfer:
-      - isotropic & orthotropic diagonal-tensor normal conductivity kappa_n,
+    Point-wise interface math helpers for monolithic conjugate heat transfer,
+    unit-tested by test/monolithicCHT:
+      - isotropic and orthotropic diagonal-tensor normal conductivity kappa_n,
       - tangential anisotropic cross-diffusion vector t_K = K*n - kappa_n*n,
       - distance-weighted harmonic conductivity interpolation,
-      - exact series interface conductance Gf with optional contact resistance Rc,
+      - exact series interface conductance Gf with optional contact resistance,
       - interface wall temperature reconstruction,
       - high-contrast conductivity jump detection.
-    Unit-tested by test/monolithicCHT.
+
+SourceFiles
+    monolithicInterfaceMath.H (inline only)
 
 \*---------------------------------------------------------------------------*/
 
 #ifndef monolithicInterfaceMath_H
 #define monolithicInterfaceMath_H
 
-#include <algorithm>
-#include <cmath>
+#include "vector.H"
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 namespace Foam
 {
@@ -43,63 +49,53 @@ namespace monolithicCHT
 {
 
 //- Normal component kappa_n = n . (K . n) [W/(m K)] for a diagonal
-//  orthotropic conductivity tensor K = diag(kx, ky, kz) and unit face normal
-//  n = (nx, ny, nz).
-inline double normalConductivity
+//  orthotropic conductivity vector K = (kx, ky, kz) and unit face normal n.
+inline scalar normalConductivity
 (
-    const double kx,
-    const double ky,
-    const double kz,
-    const double nx,
-    const double ny,
-    const double nz,
-    const double kFloor = 1e-30
+    const vector& K,
+    const vector& n,
+    const scalar kFloor = 1e-30
 )
 {
-    const double kn = kx*nx*nx + ky*ny*ny + kz*nz*nz;
-    return std::max(kn, kFloor);
+    const scalar kn = K.x()*sqr(n.x()) + K.y()*sqr(n.y()) + K.z()*sqr(n.z());
+    return max(kn, kFloor);
 }
 
 
 //- Tangential anisotropic conductivity vector t_K = K*n - kappa_n*n [W/(m K)]
-//  for a diagonal orthotropic tensor K = diag(kx, ky, kz) and unit normal n.
-//  Vanishes identically when K is isotropic or when n is aligned with a
-//  Cartesian axis.
-inline void anisoTangentialVector
+//  for a diagonal orthotropic K = (kx, ky, kz) and unit normal n.
+//  Vanishes identically when K is isotropic or n is axis-aligned.
+inline vector anisoTangentialVector
 (
-    const double kx,
-    const double ky,
-    const double kz,
-    const double nx,
-    const double ny,
-    const double nz,
-    double& tx,
-    double& ty,
-    double& tz
+    const vector& K,
+    const vector& n
 )
 {
-    const double kn = kx*nx*nx + ky*ny*ny + kz*nz*nz;
-    tx = (kx - kn)*nx;
-    ty = (ky - kn)*ny;
-    tz = (kz - kn)*nz;
+    const scalar kn = K.x()*sqr(n.x()) + K.y()*sqr(n.y()) + K.z()*sqr(n.z());
+    return vector
+    (
+        (K.x() - kn)*n.x(),
+        (K.y() - kn)*n.y(),
+        (K.z() - kn)*n.z()
+    );
 }
 
 
 //- Distance-weighted harmonic mean of thermal conductivities [W/(m K)].
-//  w is the OpenFOAM face interpolation weight (distance from neighbour to face
-//  divided by total distance), so (1 - w) weights the owner resistance.
-inline double harmonicConductivity
+//  w is the OpenFOAM face interpolation weight (distance from neighbour to
+//  face divided by total distance), so (1 - w) weights the owner resistance.
+inline scalar harmonicConductivity
 (
-    const double w,
-    const double kOwn,
-    const double kNei,
-    const double kFloor = 1e-30
+    const scalar w,
+    const scalar kOwn,
+    const scalar kNei,
+    const scalar kFloor = 1e-30
 )
 {
-    const double ko = std::max(kOwn, kFloor);
-    const double kn = std::max(kNei, kFloor);
-    const double denom = (1.0 - w)*ko + w*kn;
-    return (ko*kn)/std::max(denom, kFloor);
+    const scalar ko = max(kOwn, kFloor);
+    const scalar kn = max(kNei, kFloor);
+    const scalar denom = (scalar(1) - w)*ko + w*kn;
+    return (ko*kn)/max(denom, kFloor);
 }
 
 
@@ -107,64 +103,71 @@ inline double harmonicConductivity
 //  solid-fluid interface with normal-projected cell-to-face distances
 //  deltaA, deltaB [m], normal conductivities kappaA, kappaB [W/(m K)], and
 //  optional interfacial contact resistance Rc [m^2 K / W].
-inline double seriesConductance
+inline scalar seriesConductance
 (
-    const double deltaA,
-    const double kappaA,
-    const double deltaB,
-    const double kappaB,
-    const double Rc = 0.0,
-    const double kFloor = 1e-30,
-    const double dFloor = 1e-12
+    const scalar deltaA,
+    const scalar kappaA,
+    const scalar deltaB,
+    const scalar kappaB,
+    const scalar Rc = 0,
+    const scalar kFloor = 1e-30,
+    const scalar dFloor = 1e-12
 )
 {
-    const double da = std::max(deltaA, dFloor);
-    const double db = std::max(deltaB, dFloor);
-    const double ka = std::max(kappaA, kFloor);
-    const double kb = std::max(kappaB, kFloor);
-    const double rc = std::max(Rc, 0.0);
-    const double Rtot = da/ka + db/kb + rc;
-    return 1.0/std::max(Rtot, 1e-30);
+    const scalar da = max(deltaA, dFloor);
+    const scalar db = max(deltaB, dFloor);
+    const scalar ka = max(kappaA, kFloor);
+    const scalar kb = max(kappaB, kFloor);
+    const scalar rc = max(Rc, scalar(0));
+    const scalar Rtot = da/ka + db/kb + rc;
+    return scalar(1)/max(Rtot, scalar(1e-30));
 }
 
 
 //- Fluid-side interface wall temperature Tw [K] reconstructed from continuous
 //  series heat flux q = Gf*(Ts - Tf) across the interface.
 //  When Rc = 0, reduces identically to (Kf*Tf + Ks*Ts)/(Kf + Ks).
-inline double interfaceWallTemperature
+inline scalar interfaceWallTemperature
 (
-    const double Tf,
-    const double Ts,
-    const double deltaF,
-    const double kappaF,
-    const double Gf,
-    const double kFloor = 1e-30,
-    const double dFloor = 1e-12
+    const scalar Tf,
+    const scalar Ts,
+    const scalar deltaF,
+    const scalar kappaF,
+    const scalar Gf,
+    const scalar kFloor = 1e-30,
+    const scalar dFloor = 1e-12
 )
 {
-    const double df = std::max(deltaF, dFloor);
-    const double kf = std::max(kappaF, kFloor);
-    const double qf = Gf*(Ts - Tf);
+    const scalar df = max(deltaF, dFloor);
+    const scalar kf = max(kappaF, kFloor);
+    const scalar qf = Gf*(Ts - Tf);
     return Tf + (df/kf)*qf;
 }
 
 
 //- True when the conductivity ratio across a solid-solid face exceeds
-//  threshold and explicit non-orthogonal correction should be masked.
+//  ratioThreshold and explicit non-orthogonal correction should be masked.
 inline bool shouldMaskKappaJump
 (
-    const double kOwn,
-    const double kNei,
-    const double ratioThreshold,
-    const double kFloor = 1e-30
+    const scalar kOwn,
+    const scalar kNei,
+    const scalar ratioThreshold,
+    const scalar kFloor = 1e-30
 )
 {
-    const double hi = std::max(kOwn, kNei);
-    const double lo = std::max(std::min(kOwn, kNei), kFloor);
+    const scalar hi = max(kOwn, kNei);
+    const scalar lo = max(min(kOwn, kNei), kFloor);
     return (hi/lo) >= ratioThreshold;
 }
+
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 } // End namespace monolithicCHT
 } // End namespace Foam
 
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
 #endif
+
+// ************************************************************************* //

@@ -62,18 +62,20 @@ int main(int argc, char *argv[])
     (
         "fluidRegion",
         "name",
-        "Name of the fluid sub-mesh region (default: from solidProperties or 'fluid')"
+        "Fluid sub-mesh region name (default: solidProperties or 'fluid')"
     );
     argList::addOption
     (
         "interfacePatch",
         "name",
-        "Name of the exposed wall patch on the fluid sub-mesh (default: from solidProperties or 'fluid_to_solid')"
+        "Exposed fluid wall patch name "
+        "(default: solidProperties or 'fluid_to_solid')"
     );
     argList::addBoolOption
     (
         "decomposeMap",
-        "Generate constant/<fluidRegion>/cellDecomposition from processorN/constant/polyMesh/cellProcAddressing"
+        "Generate constant/<fluidRegion>/cellDecomposition from "
+        "processorN/constant/polyMesh/cellProcAddressing"
     );
 
     #include "setRootCase.H"
@@ -156,7 +158,8 @@ int main(int argc, char *argv[])
             if (fullCellRank[c] < 0)
             {
                 FatalErrorInFunction
-                    << "Global cell " << c << " was not assigned to any processor."
+                    << "Global cell " << c
+                    << " was not assigned to any processor."
                     << exit(FatalError);
             }
         }
@@ -210,7 +213,8 @@ int main(int argc, char *argv[])
             {
                 WarningInFunction
                     << "Processor " << r << " has 0 fluid cells! "
-                    << "Consider weighting fluid cells in decomposeParDict." << endl;
+                    << "Consider weighting fluid cells in decomposeParDict."
+                    << endl;
             }
         }
         return 0;
@@ -229,10 +233,10 @@ int main(int argc, char *argv[])
         const label zoneID = mesh.cellZones().findIndex(zName);
         if (zoneID == -1)
         {
-            FatalErrorInFunction
+            FatalIOErrorInFunction(solidProps)
                 << "cellZone '" << zName << "' listed in solidZones not found. "
                 << "Available cellZones: " << mesh.cellZones().toc()
-                << exit(FatalError);
+                << exit(FatalIOError);
         }
         const labelList& cells = mesh.cellZones()[zoneID];
         forAll(cells, i)
