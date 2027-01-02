@@ -21,8 +21,12 @@ wmake $targetType src/wallFunctions
 wmake $targetType src/interpolationSchemes
 wmake $targetType src/functionObjects
 wmake $targetType src/solverModules/diffusionExchange
+wmake $targetType src/solverModules/monolithicFluid
+wmake $targetType src/solverModules/monolithicEnergy
+wmake applications/utilities/prepMonolithicCHT
 
 # Tests (not installed anywhere but $FOAM_USER_APPBIN)
 wmake test/realizableR
 wmake test/wallLaw
 wmake test/sigma
+wmake test/monolithicCHT

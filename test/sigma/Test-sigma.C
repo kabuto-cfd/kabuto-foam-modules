@@ -60,6 +60,20 @@ tensor rotation(const vector& a, const scalar t)
       + s*tensor(0, -a.z(), a.y(), a.z(), 0, -a.x(), -a.y(), a.x(), 0);
 }
 
+// Taylor-expanded velocity gradient at distance y from a no-slip wall
+tensor nearWallGradient(const scalar y)
+{
+    const scalar a1 = 1.0, b1 = 0.3, c1 = -0.5, d1 = 0.7;
+    const scalar a3 = 0.6, b3 = -0.2, c3 = 0.4, d3 = -0.9;
+    const scalar e = -(b1 + c3)/2;
+    return tensor
+    (
+        b1*y, a1 + 2*d1*y, c1*y,
+        0,    2*e*y,       0,
+        b3*y, a3 + 2*d3*y, c3*y
+    );
+}
+
 } // End anonymous namespace
 
 
@@ -80,7 +94,8 @@ int main()
         }
         check(worst < 1e-8, "sigma_i^2 = eigenvalues of g^T g (2000 random)");
 
-        const vector s(sigmaOperator::singularValues(tensor(3, 0, 0, 0, 2, 0, 0, 0, 1)));
+        const tensor diag321(3, 0, 0, 0, 2, 0, 0, 0, 1);
+        const vector s(sigmaOperator::singularValues(diag321));
         check
         (
             mag(s - vector(3, 2, 1)) < 1e-12,
@@ -88,8 +103,7 @@ int main()
         );
         check
         (
-            mag(sigmaOperator::Dsigma(tensor(3, 0, 0, 0, 2, 0, 0, 0, 1)) - 1.0/9)
-          < 1e-12,
+            mag(sigmaOperator::Dsigma(diag321) - 1.0/9) < 1e-12,
             "D_sigma(diag(3, 2, 1)) = 1/9"
         );
     }
@@ -100,7 +114,8 @@ int main()
         for (label i = 0; i < 500; i++)
         {
             const tensor g(rndTensor());
-            const vector a(vector(rnd(), rnd(), rnd() + 2)/mag(vector(rnd(), rnd(), rnd() + 2)));
+            const vector a0(rnd(), rnd(), rnd() + 2);
+            const vector a(a0/mag(a0));
             const tensor Q(rotation(a/mag(a), 3*rnd()));
             const scalar D = sigmaOperator::Dsigma(g);
             const scalar DQ = sigmaOperator::Dsigma(Q & g & Q.T());
@@ -136,7 +151,12 @@ int main()
             const vector w(vector(1, 2, 3)/mag(vector(1, 2, 3)));
             const tensor W
             (
-                gamma*tensor(0, -w.z(), w.y(), w.z(), 0, -w.x(), -w.y(), w.x(), 0)
+                gamma*tensor
+                (
+                    0, -w.z(), w.y(),
+                    w.z(), 0, -w.x(),
+                   -w.y(), w.x(), 0
+                )
             );
             check(sigmaOperator::Dsigma(W) < tol, "rotation about (1, 2, 3)");
         }
@@ -146,10 +166,10 @@ int main()
             sigmaOperator::Dsigma(gamma*tensor::I) < tol,
             "isotropic expansion"
         );
+        const tensor axi(-2*gamma, 0, 0, 0, gamma, 0, 0, 0, gamma);
         check
         (
-            sigmaOperator::Dsigma(tensor(-2*gamma, 0, 0, 0, gamma, 0, 0, 0, gamma))
-          < tol,
+            sigmaOperator::Dsigma(axi) < tol,
             "axisymmetric contraction"
         );
 
@@ -173,23 +193,12 @@ int main()
     Info<< "Near-wall behaviour" << nl;
     {
         // Taylor expansion at a no-slip wall y = 0 (x = z = 0):
-        //   u = y (a1 + b1 x + c1 z) + d1 y^2,  w = y (a3 + b3 x + c3 z) + d3 y^2,
+        //   u = y (a1 + b1 x + c1 z) + d1 y^2,
+        //   w = y (a3 + b3 x + c3 z) + d3 y^2,
         //   v = e y^2 with e = -(b1 + c3)/2 (continuity);
         // g_ij = du_i/dx_j. D_sigma ~ y^3 (Nicoud et al. 2011)
-        const scalar a1 = 1.0, b1 = 0.3, c1 = -0.5, d1 = 0.7;
-        const scalar a3 = 0.6, b3 = -0.2, c3 = 0.4, d3 = -0.9;
-        const scalar e = -(b1 + c3)/2;
-        auto gWall = [&](const scalar y)
-        {
-            return tensor
-            (
-                b1*y, a1 + 2*d1*y, c1*y,
-                0,    2*e*y,       0,
-                b3*y, a3 + 2*d3*y, c3*y
-            );
-        };
-        const scalar D1 = sigmaOperator::Dsigma(gWall(1e-2));
-        const scalar D2 = sigmaOperator::Dsigma(gWall(0.5e-2));
+        const scalar D1 = sigmaOperator::Dsigma(nearWallGradient(1e-2));
+        const scalar D2 = sigmaOperator::Dsigma(nearWallGradient(0.5e-2));
         const scalar order = Foam::log(D1/D2)/Foam::log(scalar(2));
         Info<< "    order of D_sigma at the wall: " << order << nl;
         check(order > 2.8 && order < 3.2, "D_sigma ~ y^3");

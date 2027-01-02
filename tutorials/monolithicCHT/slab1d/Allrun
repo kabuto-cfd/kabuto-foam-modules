@@ -1,0 +1,40 @@
+#!/bin/sh
+# 1-D composite slab (solid + stagnant air) against the exact analytical
+# series-resistance solution for Al (kappa = 200 W/(m K)) and Cu (400 W/(m K)).
+# Checks both wall heat flux and solid-fluid interface temperature.
+cd "${0%/*}" || exit 1
+
+rm -rf cases results.txt
+mkdir -p cases
+status=0
+
+for kind in Al_200 Cu_400 Aniso_PCB_Rc
+do
+    d="cases/$kind"
+    python3 makeCase.py "$d" "$kind"
+    (
+        cd "$d" \
+        && blockMesh > log.blockMesh 2>&1 \
+        && prepMonolithicCHT > log.prepMonolithicCHT 2>&1 \
+        && foamMultiRun > log.foamMultiRun 2>&1
+    ) || {
+        echo "Allrun: $kind did not run (see $d/log.foamMultiRun)" 1>&2
+        status=1
+        continue
+    }
+    grep -q "Selecting solver monolithicFluid" "$d/log.foamMultiRun" || {
+        echo "Allrun: monolithicFluid was not selected in $kind" 1>&2
+        status=1
+    }
+    grep -q "Selecting solver monolithicEnergy" "$d/log.foamMultiRun" || {
+        echo "Allrun: monolithicEnergy was not selected in $kind" 1>&2
+        status=1
+    }
+    python3 check.py "$d" "$kind" >> results.txt || {
+        echo "Allrun: $kind failed analytical check" 1>&2
+        status=1
+    }
+    tail -n 1 results.txt
+done
+
+exit $status

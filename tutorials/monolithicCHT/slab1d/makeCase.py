@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Generate a 1-D composite slab case (solid + stagnant air) for monolithic CHT."""
+import shutil
+import sys
+from pathlib import Path
+
+CASES = {
+    "Al_200": {"kappa": 200.0, "aniso": None, "Rc": 0.0},
+    "Cu_400": {"kappa": 400.0, "aniso": None, "Rc": 0.0},
+    "Aniso_PCB_Rc": {"kappa": 0.4, "aniso": (0.4, 20.0, 20.0), "Rc": 5.0e-3},
+}
+
+MU = 1.8e-5
+CP = 1005.0
+PR = 0.71
+TL = 350.0
+TR = 300.0
+
+
+def header(cls: str, obj: str) -> str:
+    return (
+        "FoamFile\n"
+        "{\n"
+        "    format      ascii;\n"
+        f"    class       {cls};\n"
+        f"    object      {obj};\n"
+        "}\n"
+    )
+
+
+def make_case(case_dir: Path, kind: str) -> None:
+    if kind not in CASES:
+        raise SystemExit(f"Unknown kind: {kind}")
+    cfg = CASES[kind]
+    kappa_s = cfg["kappa"]
+    aniso = cfg["aniso"]
+    rc = cfg["Rc"]
+    k_entry = f"Kappa   ({aniso[0]:g} {aniso[1]:g} {aniso[2]:g});" if aniso else f"kappa   {kappa_s:g};"
+    rc_block = (
+        f"zonePairContactResistance\n{{\n    solid_fluid {{ zoneA solid; zoneB fluid; Rc {rc:g}; }}\n}}\n"
+        if rc > 0.0
+        else ""
+    )
+
+    if case_dir.exists():
+        shutil.rmtree(case_dir)
+
+    files = {
+        "system/blockMeshDict": header("dictionary", "blockMeshDict") + """
+scale 1;
+
+vertices
+(
+    (0.00 0.00 0.00)
+    (0.01 0.00 0.00)
+    (0.02 0.00 0.00)
+    (0.00 0.01 0.00)
+    (0.01 0.01 0.00)
+    (0.02 0.01 0.00)
+    (0.00 0.00 0.01)
+    (0.01 0.00 0.01)
+    (0.02 0.00 0.01)
+    (0.00 0.01 0.01)
+    (0.01 0.01 0.01)
+    (0.02 0.01 0.01)
+);
+
+blocks
+(
+    hex (0 1 4 3 6 7 10 9) solid (10 1 1) simpleGrading (1 1 1)
+    hex (1 2 5 4 7 8 11 10) fluid (20 1 1) simpleGrading (5 1 1)
+);
+
+boundary
+(
+    leftWall  { type wall;  faces ((0 3 9 6)); }
+    rightWall { type wall;  faces ((2 8 11 5)); }
+    sides
+    {
+        type empty;
+        faces
+        (
+            (0 1 4 3) (1 2 5 4)
+            (6 9 10 7) (7 10 11 8)
+            (0 6 7 1) (1 7 8 2)
+            (3 4 10 9) (4 5 11 10)
+        );
+    }
+);
+""",
+        "system/controlDict": header("dictionary", "controlDict") + """
+application     foamMultiRun;
+regionSolvers
+{
+    fluid       monolithicFluid;
+    region0     monolithicEnergy;
+}
+startFrom       startTime;
+startTime       0;
+stopAt          endTime;
+endTime         20;
+deltaT          1;
+writeControl    timeStep;
+writeInterval   20;
+writeFormat     ascii;
+writePrecision  10;
+writeCompression off;
+timeFormat      general;
+timePrecision   6;
+runTimeModifiable false;
+functions
+{
+    wallFlux
+    {
+        type            wallHeatFlux;
+        libs            ("libfieldFunctionObjects.so");
+        region          region0;
+        patches         (leftWall rightWall);
+        writeFields     false;
+        log             false;
+        executeControl  timeStep;
+        executeInterval 1;
+        writeControl    timeStep;
+        writeInterval   1;
+    }
+    qLeft
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        region          region0;
+        patch           leftWall;
+        fields          (wallHeatFlux);
+        operation       areaAverage;
+        writeFields     false;
+        log             false;
+    }
+    qRight
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        region          region0;
+        patch           rightWall;
+        fields          (wallHeatFlux);
+        operation       areaAverage;
+        writeFields     false;
+        log             false;
+    }
+}
+""",
+        "system/fvSchemes": header("dictionary", "fvSchemes") + """
+ddtSchemes       { default steadyState; }
+gradSchemes      { default Gauss linear; }
+divSchemes
+{
+    default          none;
+    div(phiCp,T)     bounded Gauss upwind;
+}
+laplacianSchemes
+{
+    default                  Gauss linear uncorrected;
+    laplacian(kappaFace,T)   Gauss linear uncorrected;
+}
+interpolationSchemes { default linear; }
+snGradSchemes    { default uncorrected; }
+""",
+        "system/fvSolution": header("dictionary", "fvSolution") + """
+solvers
+{
+    T
+    {
+        solver          PBiCGStab;
+        preconditioner
+        {
+            preconditioner  GAMG;
+            smoother        DILUGaussSeidel;
+        }
+        tolerance       1e-12;
+        relTol          0.0;
+    }
+}
+SIMPLE { nOuterCorrectors 1; nNonOrthogonalCorrectors 0; }
+PIMPLE { nOuterCorrectors 1; nNonOrthogonalCorrectors 0; }
+relaxationFactors { equations { T 1.0; } }
+""",
+        "system/fluid/fvSchemes": header("dictionary", "fvSchemes") + """
+ddtSchemes       { default steadyState; }
+gradSchemes      { default Gauss linear; }
+divSchemes
+{
+    default          none;
+    div(phi,U)       bounded Gauss upwind;
+    div(phi,K)       bounded Gauss upwind;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear orthogonal; }
+interpolationSchemes { default linear; }
+snGradSchemes    { default orthogonal; }
+""",
+        "system/fluid/fvSolution": header("dictionary", "fvSolution") + """
+solvers
+{
+    p { solver PCG; preconditioner DIC; tolerance 1e-10; relTol 0.01; }
+    U { solver PBiCGStab; preconditioner DILU; tolerance 1e-10; relTol 0.01; }
+}
+SIMPLE { flow false; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 101325; }
+PIMPLE { flow false; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 101325; }
+relaxationFactors { fields { p 0.3; rho 1.0; } equations { U 0.7; } }
+""",
+        "constant/solidProperties": header("dictionary", "solidProperties") + f"""
+fluidRegion             fluid;
+interfacePatch          fluid_to_solid;
+solidZones              (solid);
+includeKineticEnergy    false;
+includeBuoyancyWork     false;
+interfaceNonOrthoMask   true;
+default
+{{
+    rho     2700;
+    Cv      900;
+    {k_entry}
+}}
+zones
+{{
+    solid   {{ {k_entry} }}
+}}
+{rc_block}""",
+        "constant/fluid/physicalProperties": header("dictionary", "physicalProperties") + f"""
+thermoType
+{{
+    type            heRhoThermo;
+    mixture         pureMixture;
+    transport       const;
+    thermo          hConst;
+    equationOfState perfectGas;
+    specie          specie;
+    energy          sensibleEnthalpy;
+}}
+mixture
+{{
+    specie          {{ molWeight 28.96; }}
+    thermodynamics  {{ Cp {CP}; hf 0; }}
+    transport       {{ mu {MU}; Pr {PR}; }}
+}}
+""",
+        "constant/fluid/momentumTransport": header("dictionary", "momentumTransport") + "simulationType laminar;\n",
+        "constant/fluid/thermophysicalTransport": header("dictionary", "thermophysicalTransport") + "laminar { model Fourier; }\n",
+        "0/T": header("volScalarField", "T") + f"""
+dimensions      [0 0 0 1 0 0 0];
+internalField   uniform {TR};
+boundaryField
+{{
+    leftWall  {{ type fixedValue; value uniform {TL}; }}
+    rightWall {{ type fixedValue; value uniform {TR}; }}
+    sides     {{ type empty; }}
+}}
+""",
+        "0/fluid/U": header("volVectorField", "U") + """
+dimensions      [0 1 -1 0 0 0 0];
+internalField   uniform (0 0 0);
+boundaryField
+{
+    rightWall      { type noSlip; }
+    fluid_to_solid { type noSlip; }
+    sides          { type empty; }
+}
+""",
+        "0/fluid/p": header("volScalarField", "p") + """
+dimensions      [1 -1 -2 0 0 0 0];
+internalField   uniform 101325;
+boundaryField
+{
+    rightWall      { type zeroGradient; }
+    fluid_to_solid { type zeroGradient; }
+    sides          { type empty; }
+}
+""",
+        "0/fluid/T": header("volScalarField", "T") + f"""
+dimensions      [0 0 0 1 0 0 0];
+internalField   uniform {TR};
+boundaryField
+{{
+    rightWall      {{ type fixedValue; value uniform {TR}; }}
+    fluid_to_solid {{ type fixedValue; value uniform {TR}; }}
+    sides          {{ type empty; }}
+}}
+""",
+    }
+
+    for rel, text in files.items():
+        p = case_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    make_case(Path(sys.argv[1]), sys.argv[2])

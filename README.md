@@ -19,6 +19,9 @@ through `libs (...)` (a solver module by `solver <name>;`); nothing in OpenFOAM 
 | [`wallLayerBlended`](src/interpolationSchemes/wallLayerBlended/wallLayerBlended.H) | `libkabutoInterpolationSchemes.so` | Interpolation scheme: one scheme in the first n cell layers from the walls, another elsewhere, e.g. central differencing next to the walls and LUST in the bulk of a wall-modelled LES on a polyhedral mesh; optional guards return badly non-orthogonal cells and the surroundings of wall edges and corners to the second scheme |
 | [`blendingFactorFromZone`](src/functionObjects/blendingFactorFromZone/blendingFactorFromZone.H) | `libkabutoFunctionObjects.so` | Function object: the blending factor of `localBlended` (`<field>BlendingFactor`) made once at the start from a faceZone, 0 on its faces and 1 elsewhere, so that a scheme falls back to its second one (e.g. upwind) only where a mesh generator marked the faces, for example around its worst faces; the same in parallel |
 | [`diffusionExchange`](src/solverModules/diffusionExchange/diffusionExchange.H) | `libdiffusionExchangeSolver.so` | Solver module for `foamRun`: diffusion of a scalar with a diffusivity field (cells with D = 0 are closed), a linear exchange with a time-dependent reservoir and, optionally, convection by a frozen flux and a source field; for transport through porous or fibrous media whose cell properties come from a sub-grid model such as a pore network |
+| [`monolithicFluid`](src/solverModules/monolithicFluid/monolithicFluid.H) | `libmonolithicFluidSolver.so` | Solver module for `foamMultiRun`: compressible fluid flow (`solvers::fluid` without its own energy solve), paired with `monolithicEnergy` for monolithic conjugate heat transfer |
+| [`monolithicEnergy`](src/solverModules/monolithicEnergy/monolithicEnergy.H) | `libmonolithicEnergySolver.so` | Solver module for `foamMultiRun`: solves fluid + solid temperature `T` in one linear system on `region0` with exact series interface conductance, harmonic solid conductivity, masked interface non-orthogonality, MPI parallel interface coupling, and standard `externalTemperature` / `wallHeatFlux` support; eliminates high-conductivity metal slow convergence |
+| [`prepMonolithicCHT`](applications/utilities/prepMonolithicCHT/prepMonolithicCHT.C) | `prepMonolithicCHT` (utility) | Extracts the fluid sub-mesh `constant/fluid/polyMesh` + addressing from a single full CHT mesh (`region0`) and generates same-rank `cellDecomposition` (`-decomposeMap`) for MPI runs |
 
 ### realizableR
 
@@ -444,6 +447,44 @@ has been compared with diffusion measurements in agarose gel only (Fatin-Rouge, 
 Buffle, *Biophys. J.* 86, 2004), not with tissue: a demonstration of the solver, not a
 validated model, and not for any clinical use.
 
+### monolithicFluid & monolithicEnergy (monolithic CHT)
+
+Standard `foamMultiRun` couples fluid and solid regions weakly through `coupledTemperature`
+boundary conditions. When a solid has high thermal conductivity (aluminium κ ≈ 200 W/(m K),
+copper κ ≈ 400 W/(m K)), the interface resistance ratio κ_s/κ_f ~ 10⁴ causes slow iterative
+convergence of the global heat balance.
+
+`monolithicFluid` and `monolithicEnergy` solve fluid flow on the extracted fluid sub-mesh
+(`fluid`) and the full fluid + solid temperature field `T` in a single coupled linear system on
+the intact full mesh (`region0`), without modifying OpenFOAM-14:
+
+```
+ddt(rhoC, T) + div(phiCp, T) - laplacian(kappaFace, T) = qVol + Sfluid + div(nonOrthoFlux) + fvModels
+```
+
+- `prepMonolithicCHT` extracts `constant/fluid/polyMesh` + region addressing from `constant/polyMesh`
+  (and with `-decomposeMap` writes `constant/fluid/cellDecomposition` for same-rank MPI decomposition).
+- Solid-fluid internal (and processor-crossing) faces use exact series conductance
+  `Gf = 1 / (deltaF/kappaEff_f,w + deltaS/kappa_s + Rc)` encoded in `kappaFace = Gf / nonOrthDeltaCoeffs`;
+  solid-solid faces use distance-weighted harmonic conductivity; explicit non-orthogonal flux is masked
+  at solid-fluid and high-contrast interfaces.
+- Recommended `region0` `system/fvSolution`: `PBiCGStab` with `GAMG` preconditioner, and
+  `relaxationFactors { equations { T 1.0; } }` (never use Patankar implicit relaxation < 1 on high-κ
+  metals; use optional explicit `fields { T 0.7; }` for strong buoyancy).
+- Registers a lightweight `thermophysicalTransportModel` adapter on `region0` so standard
+  `externalTemperature` boundary conditions and `wallHeatFlux` function objects work unmodified.
+
+Checks:
+- `Test-monolithicCHT`: unit tests for Layer 1 interface math (`monolithicInterfaceMath.H`: harmonic
+  conductivity, series conductance, wall temperature & flux continuity with/without contact resistance,
+  and conductivity jump masking).
+- `tutorials/monolithicCHT/slab1d/Allrun`: 1-D composite slab (Al 200 and Cu 400 W/(m K) + air)
+  against the exact analytical heat flux and interface temperature (err < 0.01 %).
+- `tutorials/monolithicCHT/ductBlock/Allrun`: 3-D laminar duct with heated aluminium block (Q = 5 W):
+  serial energy balance (< 1 %), 2-processor MPI run cutting across the solid-fluid interface
+  (processor-crossing interface faces coupled, < 0.1 % vs serial), and `0 -> 50 -> 150` restart
+  consistency (< 0.05 %).
+
 ## Build
 
 ```bash
@@ -486,6 +527,10 @@ The libraries go to `$FOAM_USER_LIBBIN`, which OpenFOAM searches when a case nam
   1-D cases and fails when a result is off its exact solution;
   `tutorials/diffusionExchange/tumourNodule/Allrun` runs the illustrative nodule case and fails
   when it is more than 3 % off an independent explicit scheme or a closed cell leaks.
+- `Test-monolithicCHT` checks the point-wise monolithic CHT interface math;
+  `tutorials/monolithicCHT/slab1d/Allrun` checks 1-D Al/Cu + air slabs against exact solutions;
+  `tutorials/monolithicCHT/ductBlock/Allrun` checks 3-D duct CHT in serial, 2-rank MPI across the
+  solid-fluid interface, and restart.
 
 GitHub Actions builds every module against the openfoam.org OpenFOAM-14 package on
 Ubuntu 24.04 and runs all of these for every change.

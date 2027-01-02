@@ -81,7 +81,12 @@ namespace
 // Returns the eigenvalues in lambda and the eigenvectors as the rows of V,
 // orthonormal also for repeated eigenvalues (Foam::eigenVectors returns the
 // same vector twice there).
-void jacobiEigen(const Foam::symmTensor& t, Foam::vector& lambda, Foam::tensor& V)
+void jacobiEigen
+(
+    const Foam::symmTensor& t,
+    Foam::vector& lambda,
+    Foam::tensor& V
+)
 {
     using namespace Foam;
 
@@ -294,7 +299,8 @@ bool Foam::fv::realizableR::constrain(volSymmTensorField& R) const
         << returnReduce(nClipped, sumOp<label>()) << " of "
         << returnReduce(Ri.size(), sumOp<label>()) << " cells clipped, "
         << "k added (volume integral) "
-        << returnReduce(dkV, sumOp<scalar>())/max(returnReduce(kV, sumOp<scalar>()), vSmall)
+        << returnReduce(dkV, sumOp<scalar>())
+          /max(returnReduce(kV, sumOp<scalar>()), vSmall)
         << " of the total";
 
     if (dkMaxAll > 0)

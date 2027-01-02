@@ -54,6 +54,16 @@ GPL-3.0-or-later. Everything here links OpenFOAM and is GPL.
       convection by a frozen flux `phi` and a `source` field (Pennes' bioheat equation); exact
       solutions in `tutorials/diffusionExchange/slab`; `tumourNodule` is an illustration with
       assumed tissue properties (say so wherever it is described: not a validated model)
+    - `monolithicFluid` compressible fluid partner for monolithic CHT (`solvers::fluid` with
+      `thermophysicalPredictor()` overridden as a no-op)
+    - `monolithicEnergy` monolithic CHT temperature solver on `region0` (`monolithicInterfaceMath.H`
+      holds the Layer 1 point-wise interface math unit-tested by `test/monolithicCHT`); exact series
+      conductance at solid-fluid faces (serial and processor-crossing), harmonic solid conductivity,
+      masked interface non-orthogonality, and a lightweight `thermophysicalTransportModel` adapter
+      so `externalTemperature` BC and `wallHeatFlux` FO work unmodified
+- `applications/utilities/prepMonolithicCHT/` extracts `constant/fluid/polyMesh` and region
+  addressing from a single CHT mesh (`region0`), and with `-decomposeMap` generates
+  `constant/fluid/cellDecomposition` for same-rank MPI decomposition (`method manual`).
 - `test/<module>/` small `Test-<module>` applications that check the numerics without a case;
   exit status 1 on failure. Built by `Allwmake`, run by CI.
 - `tutorials/<module>/<case>/Allrun` a short run that shows the module working. Prefer copying an
@@ -78,6 +88,7 @@ Test-wallLaw && tutorials/wallFunctions/channelYPlus/Allrun && tutorials/wallFun
 Test-sigma && tutorials/sigma/channel395/Allrun && tutorials/wallFunctions/channelWMLES/Allrun
 tutorials/wallLayerBlended/channelWMLES/Allrun && tutorials/blendingFactorFromZone/cavity/Allrun
 tutorials/diffusionExchange/slab/Allrun && tutorials/diffusionExchange/tumourNodule/Allrun
+Test-monolithicCHT && tutorials/monolithicCHT/slab1d/Allrun && tutorials/monolithicCHT/ductBlock/Allrun
 ```
 
 ## Code conventions

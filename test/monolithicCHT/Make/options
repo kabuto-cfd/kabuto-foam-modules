@@ -1,0 +1,4 @@
+EXE_INC = \
+    -I../../src/solverModules/monolithicEnergy
+
+EXE_LIBS =

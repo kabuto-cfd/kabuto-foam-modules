@@ -44,6 +44,7 @@ jobs:
           Test-realizableR
           Test-wallLaw
           Test-sigma
+          Test-monolithicCHT
 
       - name: Tutorial runs
         shell: bash
@@ -60,6 +61,8 @@ jobs:
           tutorials/blendingFactorFromZone/cavity/Allrun
           tutorials/diffusionExchange/slab/Allrun
           tutorials/diffusionExchange/tumourNodule/Allrun
+          tutorials/monolithicCHT/slab1d/Allrun
+          tutorials/monolithicCHT/ductBlock/Allrun
 
       - name: Logs on failure
         if: failure()

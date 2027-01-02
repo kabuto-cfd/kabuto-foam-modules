@@ -140,8 +140,9 @@ int main()
             "UTilde = U without a pressure gradient"
         );
 
-        // Laminar profile with a pressure gradient, U = tau y/nu + dpds y^2/2nu,
-        // inside the viscous sublayer: UTilde gives tau y/nu exactly
+        // Laminar profile with a pressure gradient,
+        // U = tau y/nu + dpds y^2/(2 nu), inside the viscous sublayer:
+        // UTilde gives tau y/nu exactly
         const scalar uk = Foam::pow(Cmu, 0.25)*Foam::sqrt(k);
         const scalar yv = yvStar*nu/uk;
         const scalar tau = 1e-3, dpds = 0.5, yl = 0.5*yv;

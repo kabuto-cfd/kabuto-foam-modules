@@ -107,7 +107,8 @@ Foam::omegaNonEquilibriumWallFunctionFvPatchScalarField::calculate
 }
 
 
-void Foam::omegaNonEquilibriumWallFunctionFvPatchScalarField::updateCoeffsMaster()
+void Foam::omegaNonEquilibriumWallFunctionFvPatchScalarField::
+updateCoeffsMaster()
 {
     if (patch().index() != masterPatchIndex())
     {
@@ -140,11 +141,19 @@ void Foam::omegaNonEquilibriumWallFunctionFvPatchScalarField::updateCoeffsMaster
     PtrList<scalarField> omegaPfs(omegaBf.size());
     forAll(omegaBf, patchi)
     {
-        if (isA<omegaNonEquilibriumWallFunctionFvPatchScalarField>(omegaBf[patchi]))
+        if
+        (
+            isA<omegaNonEquilibriumWallFunctionFvPatchScalarField>
+            (
+                omegaBf[patchi]
+            )
+        )
         {
             const omegaNonEquilibriumWallFunctionFvPatchScalarField& omegaPf =
                 refCast<const omegaNonEquilibriumWallFunctionFvPatchScalarField>
-                (omegaBf[patchi]);
+                (
+                    omegaBf[patchi]
+                );
 
             Pair<tmp<scalarField>> GandOmega = omegaPf.calculate(mtm);
 
@@ -167,7 +176,8 @@ void Foam::omegaNonEquilibriumWallFunctionFvPatchScalarField::updateCoeffsMaster
 }
 
 
-void Foam::omegaNonEquilibriumWallFunctionFvPatchScalarField::manipulateMatrixMaster
+void Foam::omegaNonEquilibriumWallFunctionFvPatchScalarField::
+manipulateMatrixMaster
 (
     fvMatrix<scalar>& matrix
 )

@@ -148,7 +148,10 @@ class wallLayerBlended
                 if
                 (
                     t.isWord()
-                 && (t.wordToken() == "maxNonOrtho" || t.wordToken() == "featureAngle")
+                 && (
+                        t.wordToken() == "maxNonOrtho"
+                     || t.wordToken() == "featureAngle"
+                    )
                 )
                 {
                     const scalar a = readScalar(is);
@@ -159,7 +162,14 @@ class wallLayerBlended
                             << " should be in (0, 180) degrees"
                             << exit(FatalIOError);
                     }
-                    (t.wordToken() == "maxNonOrtho" ? g.first() : g.second()) = a;
+                    if (t.wordToken() == "maxNonOrtho")
+                    {
+                        g.first() = a;
+                    }
+                    else
+                    {
+                        g.second() = a;
+                    }
                 }
                 else
                 {
