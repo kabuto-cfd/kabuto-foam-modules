@@ -1,0 +1,9 @@
+#!/bin/sh
+cd "${0%/*}" || exit 1
+rm -rf \
+    pcm_lumped_melt \
+    pcm_stefan_1d \
+    condensation_cold \
+    condensation_dry \
+    wall_boiling_plate \
+    __pycache__

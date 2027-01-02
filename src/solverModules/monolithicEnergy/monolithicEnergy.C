@@ -22,6 +22,8 @@ License
 
 #include "monolithicEnergy.H"
 #include "monolithicInterfaceMath.H"
+#include "monolithicPhaseChangeMath.H"
+#include "zeroGradientFvPatchFields.H"
 #include "fvmDdt.H"
 #include "fvmDiv.H"
 #include "fvmLaplacian.H"
@@ -331,6 +333,62 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
         dimensionedScalar(dimPower/(dimVolume*dimTemperature), 0)
     ),
 
+    pcmSu_
+    (
+        IOobject
+        (
+            "pcmSu",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/dimVolume, 0)
+    ),
+
+    pcmSp_
+    (
+        IOobject
+        (
+            "pcmSp",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/(dimVolume*dimTemperature), 0)
+    ),
+
+    condSu_
+    (
+        IOobject
+        (
+            "condSu",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/dimVolume, 0)
+    ),
+
+    condSp_
+    (
+        IOobject
+        (
+            "condSp",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/(dimVolume*dimTemperature), 0)
+    ),
+
     Sfluid_
     (
         IOobject
@@ -471,8 +529,18 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     hasAnisoSolid_(false),
     hasTempDepKappa_(false),
     hasTempDepRhoC_(false),
+    pcmMaxIter_(1),
+    pcmTol_(1e-5),
+    condensation_(),
+    wallBoiling_(),
     addressingReady_(false)
 {
+    condensation_.active = false;
+    condensation_.initialised = false;
+    condensation_.fluidIdx = -1;
+    wallBoiling_.active = false;
+    wallBoiling_.initialised = false;
+    wallBoiling_.fluidIdx = -1;
     if (solidProperties_.found("fluidRegions"))
     {
         fluidRegionNames_ =
@@ -601,6 +669,7 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     const scalarField& V = mesh.V().primitiveField();
     DynamicList<ZoneHeatSource*> srcList;
     DynamicList<ZoneTempProperty*> tpList;
+    DynamicList<ZonePcm*> pcmList;
 
     if (defKappaFunc.valid() || defCvFunc.valid())
     {
@@ -676,6 +745,67 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
                 }
             }
             reduce(Vtot, sumOp<scalar>());
+
+            if (zDict.found("phaseChange"))
+            {
+                const dictionary& pc = zDict.subDict("phaseChange");
+                const scalar L = pc.lookup<scalar>("L");
+                if (L <= 0)
+                {
+                    FatalIOErrorInFunction(pc)
+                        << "phaseChange::L must be positive for zone '"
+                        << zName << "'." << exit(FatalIOError);
+                }
+                scalar Ts = 0;
+                scalar Tl = 0;
+                if (pc.found("Tsolidus") && pc.found("Tliquidus"))
+                {
+                    Ts = pc.lookup<scalar>("Tsolidus");
+                    Tl = pc.lookup<scalar>("Tliquidus");
+                }
+                else
+                {
+                    const scalar Tm = pc.lookup<scalar>("Tm");
+                    const scalar dTm =
+                        pc.lookupOrDefault<scalar>("dTmushy", 1);
+                    Ts = Tm - scalar(0.5)*dTm;
+                    Tl = Tm + scalar(0.5)*dTm;
+                }
+                if (Tl <= Ts)
+                {
+                    FatalIOErrorInFunction(pc)
+                        << "phaseChange requires Tliquidus > Tsolidus in zone '"
+                        << zName << "'." << exit(FatalIOError);
+                }
+
+                ZonePcm* zp = new ZonePcm();
+                zp->zoneID = zoneID;
+                zp->rho = zRho;
+                zp->CvSolid = zCv;
+                zp->CvLiquid =
+                    zDict.lookupOrDefault<scalar>("CvLiquid", zCv);
+                zp->kappaSolid = zKappa;
+                if (zDict.found("kappaLiquid"))
+                {
+                    const scalar kl = zDict.lookup<scalar>("kappaLiquid");
+                    zp->kappaLiquid = symmTensor(kl, 0, 0, kl, 0, kl);
+                }
+                else
+                {
+                    zp->kappaLiquid = zKappa;
+                }
+                zp->L = L;
+                zp->Tsolidus = Ts;
+                zp->Tliquidus = Tl;
+                zp->relax = pc.lookupOrDefault<scalar>("relax", 0.5);
+                zp->maxIter = pc.lookupOrDefault<label>("maxIter", 12);
+                zp->tol = pc.lookupOrDefault<scalar>("tol", 1e-5);
+                pcmList.append(zp);
+
+                Info<< typeName << ": PCM zone '" << zName
+                    << "' L=" << L << " J/kg, T=[" << Ts << ", " << Tl
+                    << "] K" << endl;
+            }
 
             autoPtr<Function1<scalar>> zQTempFunc;
             bool zQTempIsPower = false;
@@ -782,6 +912,63 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     {
         tempProps_.set(i, tpList[i]);
     }
+    pcmZones_.setSize(pcmList.size());
+    forAll(pcmList, i)
+    {
+        pcmZones_.set(i, pcmList[i]);
+        pcmMaxIter_ = max(pcmMaxIter_, pcmZones_[i].maxIter);
+        pcmTol_ = min(pcmTol_, pcmZones_[i].tol);
+    }
+
+    if (!pcmZones_.empty())
+    {
+        typeIOobject<volScalarField> alphaIO
+        (
+            "alphaL",
+            runTime.name(),
+            mesh,
+            IOobject::READ_IF_PRESENT,
+            IOobject::AUTO_WRITE
+        );
+        const bool hadOnDisk = alphaIO.headerOk();
+        alphaLPtr_.reset
+        (
+            new volScalarField
+            (
+                alphaIO,
+                mesh,
+                dimensionedScalar(dimless, 0),
+                zeroGradientFvPatchScalarField::typeName
+            )
+        );
+        if (!hadOnDisk)
+        {
+            const scalarField& TInt = T_.primitiveField();
+            scalarField& aInt = alphaLPtr_->primitiveFieldRef();
+            forAll(pcmZones_, zi)
+            {
+                const ZonePcm& zp = pcmZones_[zi];
+                if (zp.zoneID == -1)
+                {
+                    continue;
+                }
+                const labelList& cells = mesh.cellZones()[zp.zoneID];
+                forAll(cells, ci)
+                {
+                    const label c = cells[ci];
+                    aInt[c] =
+                        monolithicCHT::pcmLiquidFraction
+                        (
+                            TInt[c],
+                            zp.Tsolidus,
+                            zp.Tliquidus
+                        );
+                }
+            }
+            alphaLPtr_->correctBoundaryConditions();
+        }
+        hasTempDepKappa_ = true;
+    }
 
     updateSolidProperties();
     updateHeatSources();
@@ -812,6 +999,41 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
         {
             shells_.set(i, sList[i]);
         }
+    }
+
+    if (solidProperties_.found("condensation"))
+    {
+        const dictionary& cd = solidProperties_.subDict("condensation");
+        condensation_.active = cd.lookupOrDefault<bool>("active", true);
+        condensation_.fluidRegionName =
+            cd.lookupOrDefault<word>("fluidRegion", fluidRegionNames_[0]);
+        condensation_.YvInlet = cd.lookupOrDefault<scalar>("YvInlet", 0.015);
+        condensation_.Sc = cd.lookupOrDefault<scalar>("Sc", 0.6);
+        condensation_.Sct = cd.lookupOrDefault<scalar>("Sct", 0.7);
+        condensation_.hfg = cd.lookupOrDefault<scalar>("hfg", 2.45e6);
+        condensation_.pRef = cd.lookupOrDefault<scalar>("pRef", 101325);
+        condensation_.relax = cd.lookupOrDefault<scalar>("relax", 0.5);
+        condensation_.extraPatches =
+            cd.lookupOrDefault<wordList>("patches", wordList());
+    }
+
+    if (solidProperties_.found("wallBoiling"))
+    {
+        const dictionary& bd = solidProperties_.subDict("wallBoiling");
+        wallBoiling_.active = bd.lookupOrDefault<bool>("active", true);
+        wallBoiling_.fluidRegionName =
+            bd.lookupOrDefault<word>("fluidRegion", fluidRegionNames_[0]);
+        wallBoiling_.Tsat = bd.lookupOrDefault<scalar>("Tsat", 373.15);
+        wallBoiling_.hfg = bd.lookupOrDefault<scalar>("hfg", 2.257e6);
+        wallBoiling_.rhoV = bd.lookupOrDefault<scalar>("rhoV", 0.598);
+        wallBoiling_.sigma = bd.lookupOrDefault<scalar>("sigma", 0.0589);
+        wallBoiling_.Csf = bd.lookupOrDefault<scalar>("Csf", 0.013);
+        wallBoiling_.nExp = bd.lookupOrDefault<scalar>("n", 1.0);
+        wallBoiling_.gMag = bd.lookupOrDefault<scalar>("g", 9.81);
+        wallBoiling_.suppression =
+            bd.lookupOrDefault<scalar>("suppression", 1.0);
+        wallBoiling_.qCHF = bd.lookupOrDefault<scalar>("qCHF", 1.2e6);
+        wallBoiling_.relax = bd.lookupOrDefault<scalar>("relax", 0.4);
     }
 
     read();
@@ -1143,161 +1365,195 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
     updateHeatSources();
     updateCoefficients();
     updateRadiation();
+    updateCondensation();
+    updateWallBoiling();
 
     T_.storePrevIter();
 
-    while (pimple.correctNonOrthogonal())
+    const bool hasPcm = !pcmZones_.empty() && alphaLPtr_.valid();
+    scalarField alphaOld;
+    if (hasPcm)
     {
-        const tmp<volVectorField> tGradT = computeInterfaceAwareGradT();
-        const tmp<surfaceVectorField> tGradTf = fvc::interpolate(tGradT());
-        const surfaceVectorField& gradTf = tGradTf();
+        alphaOld = alphaLPtr_->oldTime().primitiveField();
+    }
+    const label nPcmLoops = hasPcm ? pcmMaxIter_ : 1;
 
-        tmp<surfaceScalarField> tNonOrthoFlux
-        (
-            kappaFace_*mesh.magSf()
-           *(mesh.nonOrthCorrectionVectors() & gradTf)
-        );
-        surfaceScalarField& nonOrthoFlux = tNonOrthoFlux.ref();
-
-        const labelUList& own = mesh.owner();
-        const labelUList& nei = mesh.neighbour();
-        const scalarField& TInt = T_.primitiveField();
-        const scalarField& kFace = kappaFace_.primitiveField();
-        const scalarField& magSf = mesh.magSf().primitiveField();
-        const scalarField& nonOrthDelta =
-            mesh.nonOrthDeltaCoeffs().primitiveField();
-
-        scalarField& nofInt = nonOrthoFlux.primitiveFieldRef();
-        forAll(nonOrthoMask_, fi)
+    for (label pcmIter = 0; pcmIter < nPcmLoops; ++pcmIter)
+    {
+        if (hasPcm)
         {
-            if (nonOrthoMask_[fi])
-            {
-                nofInt[fi] = 0;
-            }
-            else if (nonOrthoLimit_ >= 0)
-            {
-                const scalar orth =
-                    kFace[fi]*magSf[fi]*nonOrthDelta[fi]
-                   *(TInt[nei[fi]] - TInt[own[fi]]);
-                const scalar cap = nonOrthoLimit_*mag(orth);
-                if (mag(nofInt[fi]) > cap)
-                {
-                    nofInt[fi] = sign(nofInt[fi])*cap;
-                }
-            }
+            assemblePcmSources(alphaOld);
+            updateCoefficients();
+            updateWallBoiling();
         }
 
-        // Tangential anisotropic cross-diffusion on unmasked internal faces
-        if (hasAnisoSolid_ && !anisoCrossFaces_.empty())
+        while (pimple.correctNonOrthogonal())
         {
-            const vectorField& gradTInt = gradTf.primitiveField();
-            forAll(anisoCrossFaces_, idx)
-            {
-                const AnisoCrossFace& ac = anisoCrossFaces_[idx];
-                nofInt[ac.fullFacei] +=
-                    (ac.tK & gradTInt[ac.fullFacei])*magSf[ac.fullFacei];
-            }
-        }
+            const tmp<volVectorField> tGradT = computeInterfaceAwareGradT();
+            const tmp<surfaceVectorField> tGradTf = fvc::interpolate(tGradT());
+            const surfaceVectorField& gradTf = tGradTf();
 
-        // Mask coupled (processor) interfaces & limit non-orthogonal flux
-        const surfaceScalarField::Boundary& nonOrthDeltaBf =
-            mesh.nonOrthDeltaCoeffs().boundaryField();
-        forAll(mesh.boundary(), pi)
-        {
-            const fvPatch& fvp = mesh.boundary()[pi];
-            if (!fvp.coupled())
+            tmp<surfaceScalarField> tNonOrthoFlux
+            (
+                kappaFace_*mesh.magSf()
+               *(mesh.nonOrthCorrectionVectors() & gradTf)
+            );
+            surfaceScalarField& nonOrthoFlux = tNonOrthoFlux.ref();
+
+            const labelUList& own = mesh.owner();
+            const labelUList& nei = mesh.neighbour();
+            const scalarField& TInt = T_.primitiveField();
+            const scalarField& kFace = kappaFace_.primitiveField();
+            const scalarField& magSf = mesh.magSf().primitiveField();
+            const scalarField& nonOrthDelta =
+                mesh.nonOrthDeltaCoeffs().primitiveField();
+
+            scalarField& nofInt = nonOrthoFlux.primitiveFieldRef();
+            forAll(nonOrthoMask_, fi)
             {
-                continue;
-            }
-            fvsPatchScalarField& nofP = nonOrthoFlux.boundaryFieldRef()[pi];
-            const label start = fvp.start();
-            tmp<scalarField> tOwnT;
-            tmp<scalarField> tNeiT;
-            if (nonOrthoLimit_ >= 0)
-            {
-                tOwnT = T_.boundaryField()[pi].patchInternalField();
-                tNeiT = T_.boundaryField()[pi].patchNeighbourField();
-            }
-            const fvsPatchScalarField& kfP = kappaFace_.boundaryField()[pi];
-            const scalarField& magSfP = mesh.magSf().boundaryField()[pi];
-            const scalarField& nodP = nonOrthDeltaBf[pi];
-            forAll(nofP, lf)
-            {
-                const label bfi = (start + lf) - mesh.nInternalFaces();
-                if (nonOrthoMaskBoundary_[bfi])
+                if (nonOrthoMask_[fi])
                 {
-                    nofP[lf] = 0;
+                    nofInt[fi] = 0;
                 }
                 else if (nonOrthoLimit_ >= 0)
                 {
                     const scalar orth =
-                        kfP[lf]*magSfP[lf]*nodP[lf]
-                       *(tNeiT()[lf] - tOwnT()[lf]);
+                        kFace[fi]*magSf[fi]*nonOrthDelta[fi]
+                       *(TInt[nei[fi]] - TInt[own[fi]]);
                     const scalar cap = nonOrthoLimit_*mag(orth);
-                    if (mag(nofP[lf]) > cap)
+                    if (mag(nofInt[fi]) > cap)
                     {
-                        nofP[lf] = sign(nofP[lf])*cap;
+                        nofInt[fi] = sign(nofInt[fi])*cap;
                     }
                 }
             }
-        }
-        if (hasAnisoSolid_ && Pstream::parRun() && !procSolidFaces_.empty())
-        {
-            forAll(procSolidFaces_, idx)
+
+            // Tangential anisotropic cross-diffusion on unmasked internal faces
+            if (hasAnisoSolid_ && !anisoCrossFaces_.empty())
             {
-                const ProcSolidFace& rec = procSolidFaces_[idx];
-                if (mag(rec.tK) > 1e-12)
+                const vectorField& gradTInt = gradTf.primitiveField();
+                forAll(anisoCrossFaces_, idx)
                 {
-                    const vector g =
-                        gradTf.boundaryField()[rec.patchi][rec.localFacei];
-                    const scalar a =
-                        mesh.magSf().boundaryField()
-                            [rec.patchi][rec.localFacei];
-                    nonOrthoFlux.boundaryFieldRef()[rec.patchi][rec.localFacei]
-                        += (rec.tK & g)*a;
+                    const AnisoCrossFace& ac = anisoCrossFaces_[idx];
+                    nofInt[ac.fullFacei] +=
+                        (ac.tK & gradTInt[ac.fullFacei])*magSf[ac.fullFacei];
                 }
             }
-        }
 
-        shellSu_ = dimensionedScalar(shellSu_.dimensions(), 0);
-        shellSp_ = dimensionedScalar(shellSp_.dimensions(), 0);
-        forAll(shells_, si)
-        {
-            shells_[si].solveAndCouple
+            // Mask coupled (processor) interfaces & limit non-orthogonal flux
+            const surfaceScalarField::Boundary& nonOrthDeltaBf =
+                mesh.nonOrthDeltaCoeffs().boundaryField();
+            forAll(mesh.boundary(), pi)
+            {
+                const fvPatch& fvp = mesh.boundary()[pi];
+                if (!fvp.coupled())
+                {
+                    continue;
+                }
+                fvsPatchScalarField& nofP =
+                    nonOrthoFlux.boundaryFieldRef()[pi];
+                const label start = fvp.start();
+                tmp<scalarField> tOwnT;
+                tmp<scalarField> tNeiT;
+                if (nonOrthoLimit_ >= 0)
+                {
+                    tOwnT = T_.boundaryField()[pi].patchInternalField();
+                    tNeiT = T_.boundaryField()[pi].patchNeighbourField();
+                }
+                const fvsPatchScalarField& kfP = kappaFace_.boundaryField()[pi];
+                const scalarField& magSfP = mesh.magSf().boundaryField()[pi];
+                const scalarField& nodP = nonOrthDeltaBf[pi];
+                forAll(nofP, lf)
+                {
+                    const label bfi = (start + lf) - mesh.nInternalFaces();
+                    if (nonOrthoMaskBoundary_[bfi])
+                    {
+                        nofP[lf] = 0;
+                    }
+                    else if (nonOrthoLimit_ >= 0)
+                    {
+                        const scalar orth =
+                            kfP[lf]*magSfP[lf]*nodP[lf]
+                           *(tNeiT()[lf] - tOwnT()[lf]);
+                        const scalar cap = nonOrthoLimit_*mag(orth);
+                        if (mag(nofP[lf]) > cap)
+                        {
+                            nofP[lf] = sign(nofP[lf])*cap;
+                        }
+                    }
+                }
+            }
+            if (hasAnisoSolid_ && Pstream::parRun() && !procSolidFaces_.empty())
+            {
+                forAll(procSolidFaces_, idx)
+                {
+                    const ProcSolidFace& rec = procSolidFaces_[idx];
+                    if (mag(rec.tK) > 1e-12)
+                    {
+                        const vector g =
+                            gradTf.boundaryField()[rec.patchi][rec.localFacei];
+                        const scalar a =
+                            mesh.magSf().boundaryField()
+                                [rec.patchi][rec.localFacei];
+                        nonOrthoFlux.boundaryFieldRef()
+                            [rec.patchi][rec.localFacei] += (rec.tK & g)*a;
+                    }
+                }
+            }
+
+            shellSu_ = dimensionedScalar(shellSu_.dimensions(), 0);
+            shellSp_ = dimensionedScalar(shellSp_.dimensions(), 0);
+            forAll(shells_, si)
+            {
+                shells_[si].solveAndCouple
+                (
+                    T_,
+                    isSolid_,
+                    kappaEff_,
+                    kappaSolid_,
+                    shellSu_,
+                    shellSp_
+                );
+            }
+
+            fvScalarMatrix TEqn
             (
-                T_,
-                isSolid_,
-                kappaEff_,
-                kappaSolid_,
-                shellSu_,
-                shellSp_
+                rhoC_()*fvm::ddt(T_)
+              + fvm::div(phiCp_, T_, "div(phiCp,T)")
+              - fvm::laplacian(kappaFace_, T_, "laplacian(kappaFace,T)")
+             ==
+                qVol_
+              + fvm::Sp(qVolSp_, T_)
+              + pcmSu_
+              + fvm::Sp(pcmSp_, T_)
+              + condSu_
+              + fvm::Sp(condSp_, T_)
+              + Sfluid_
+              + radSu_
+              + fvm::Sp(radSp_, T_)
+              + shellSu_
+              + fvm::Sp(shellSp_, T_)
+              + fvc::div(nonOrthoFlux)
+              + fvModels().source(rhoC_, T_)
             );
+
+            TEqn.relax();
+
+            fvConstraints().constrain(TEqn);
+
+            TEqn.solve();
+
+            fvConstraints().constrain(T_);
         }
 
-        fvScalarMatrix TEqn
-        (
-            rhoC_()*fvm::ddt(T_)
-          + fvm::div(phiCp_, T_, "div(phiCp,T)")
-          - fvm::laplacian(kappaFace_, T_, "laplacian(kappaFace,T)")
-         ==
-            qVol_
-          + fvm::Sp(qVolSp_, T_)
-          + Sfluid_
-          + radSu_
-          + fvm::Sp(radSp_, T_)
-          + shellSu_
-          + fvm::Sp(shellSp_, T_)
-          + fvc::div(nonOrthoFlux)
-          + fvModels().source(rhoC_, T_)
-        );
-
-        TEqn.relax();
-
-        fvConstraints().constrain(TEqn);
-
-        TEqn.solve();
-
-        fvConstraints().constrain(T_);
+        if (hasPcm)
+        {
+            const scalar maxDAlpha = updatePcmLiquidFraction();
+            if (maxDAlpha < pcmTol_)
+            {
+                break;
+            }
+        }
     }
 
     // Optional explicit field relaxation (safe for high-k metals)

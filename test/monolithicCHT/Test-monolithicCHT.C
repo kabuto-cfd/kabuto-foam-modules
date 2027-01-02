@@ -19,6 +19,7 @@ Description
 #include "monolithicInterfaceMath.H"
 #include "IOstreams.H"
 #include "monolithicShellMath.H"
+#include "monolithicPhaseChangeMath.H"
 #include "mathematicalConstants.H"
 
 using namespace Foam;
@@ -335,6 +336,207 @@ int main()
             isAnisotropicTensor(symmTensor(50, 0, 0, 50, 0, 50)),
             false
         );
+    }
+
+    // 7. Level 1 PCM (Voller-Swaminathan)
+    {
+        checkNear
+        (
+            "pcm_alpha_below",
+            pcmLiquidFraction(310, 315, 319),
+            0,
+            1e-12
+        );
+        checkNear
+        (
+            "pcm_alpha_mid",
+            pcmLiquidFraction(317, 315, 319),
+            0.5,
+            1e-12
+        );
+        checkNear
+        (
+            "pcm_alpha_above",
+            pcmLiquidFraction(325, 315, 319),
+            1,
+            1e-12
+        );
+        scalar su = 0;
+        scalar sp = 0;
+        pcmLinearizedSource
+        (
+            850,
+            2e5,
+            2.0,
+            0.25,
+            0.5,
+            317,
+            315,
+            319,
+            su,
+            sp
+        );
+        // At converged T = Tf(0.5) = 317 K: su + sp*T == -(rho*L/dt)*(0.5-0.25)
+        checkNear
+        (
+            "pcm_source_exact_enthalpy",
+            su + sp*scalar(317),
+            -scalar(850)*scalar(2e5)/scalar(2)*(scalar(0.5) - scalar(0.25)),
+            1e-12
+        );
+        checkBool("pcm_sp_negative", sp < 0, true);
+    }
+
+    // 8. Level 2A Moist-air thermodynamics & wall condensation
+    {
+        // At 20 degC (293.15 K), Magnus pSat ~ 2333.4 Pa (IAPWS 2338.1 Pa)
+        const scalar pSat20 = waterSatPressure(293.15);
+        checkNear("cond_pSat_20C", pSat20, 2338.1, 3e-3);
+        const scalar dpNum =
+            (waterSatPressure(293.16) - waterSatPressure(293.14))/scalar(0.02);
+        checkNear
+        (
+            "cond_dpSat_deriv",
+            waterSatPressureDeriv(293.15),
+            dpNum,
+            1e-5
+        );
+        // Round-trip dew point: dewPointTemperature(YvSat(T, p), p) == T
+        const scalar ySat15 = vapourSatMassFraction(288.15, 101325);
+        checkNear
+        (
+            "cond_dewpoint_roundtrip",
+            dewPointTemperature(ySat15, 101325),
+            288.15,
+            1e-5
+        );
+        checkNear
+        (
+            "cond_RH_at_dewpoint",
+            relativeHumidity(ySat15, 288.15, 101325),
+            1.0,
+            1e-6
+        );
+        const scalar dyNum =
+            (
+                vapourSatMassFraction(288.16, 101325)
+              - vapourSatMassFraction(288.14, 101325)
+            )/scalar(0.02);
+        checkNear
+        (
+            "cond_dYvSat_deriv",
+            vapourSatMassFractionDeriv(288.15, 101325),
+            dyNum,
+            1e-4
+        );
+        scalar mDot = 0;
+        scalar qCond = 0;
+        scalar dqDTw = 0;
+        wallCondensationFlux
+        (
+            2.5e-5,
+            1e-3,
+            ySat15,
+            283.15,
+            101325,
+            2.45e6,
+            mDot,
+            qCond,
+            dqDTw
+        );
+        checkBool("cond_flux_positive_below_dew", mDot > 0 && qCond > 0, true);
+        checkBool("cond_slope_stabilizing", dqDTw < 0, true);
+        wallCondensationFlux
+        (
+            2.5e-5,
+            1e-3,
+            ySat15,
+            298.15,
+            101325,
+            2.45e6,
+            mDot,
+            qCond,
+            dqDTw
+        );
+        checkNear("cond_zero_above_dew", qCond, 0, 1e-12);
+    }
+
+    // 9. Level 2B Wall nucleate boiling (Rohsenow correlation + CHF cap)
+    {
+        scalar qNb = 0;
+        scalar dqNb = 0;
+        rohsenowBoilingFlux
+        (
+            370.0,
+            373.15,
+            2.82e-4,
+            2.257e6,
+            958.0,
+            0.598,
+            0.0589,
+            4216.0,
+            1.75,
+            0.013,
+            1.0,
+            9.81,
+            1.0,
+            1.2e6,
+            qNb,
+            dqNb
+        );
+        checkNear("boil_zero_below_Tsat", qNb, 0, 1e-12);
+
+        rohsenowBoilingFlux
+        (
+            383.15,
+            373.15,
+            2.82e-4,
+            2.257e6,
+            958.0,
+            0.598,
+            0.0589,
+            4216.0,
+            1.75,
+            0.013,
+            1.0,
+            9.81,
+            1.0,
+            1.2e6,
+            qNb,
+            dqNb
+        );
+        // Classic Rohsenow water-copper at dT=10 K: ~1.5e5 W/m2
+        checkBool("boil_qNb_physical_10K", qNb > 5e4 && qNb < 5e5, true);
+        checkNear("boil_cubic_slope", dqNb, scalar(3)*qNb/scalar(10), 1e-12);
+
+        scalar qCap = 0;
+        scalar dqCap = 0;
+        rohsenowBoilingFlux
+        (
+            430.0,
+            373.15,
+            2.82e-4,
+            2.257e6,
+            958.0,
+            0.598,
+            0.0589,
+            4216.0,
+            1.75,
+            0.013,
+            1.0,
+            9.81,
+            1.0,
+            1.2e6,
+            qCap,
+            dqCap
+        );
+        checkNear("boil_CHF_cap", qCap, 1.2e6, 1e-12);
+        checkNear("boil_CHF_slope_zero", dqCap, 0, 1e-12);
+
+        // Narrow mushy zone: large T overshoot must enter (0, 1), never 1.0
+        const scalar aStep =
+            monolithicCHT::pcmUpdateAlpha(0, 335, 314.8, 315.2, 0.5);
+        checkNear("pcm_update_no_overshoot", aStep, 0.5, 1e-12);
     }
 
     if (nFailed > 0)
