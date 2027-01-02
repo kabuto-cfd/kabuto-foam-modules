@@ -462,13 +462,21 @@ the intact full mesh (`region0`), without modifying OpenFOAM-14:
 ddt(rhoC, T) + div(phiCp, T) - laplacian(kappaFace, T) = qVol + Sfluid + div(nonOrthoFlux) + fvModels
 ```
 
-- `prepMonolithicCHT` extracts `constant/fluid/polyMesh` + region addressing from `constant/polyMesh`
-  (and with `-decomposeMap` writes `constant/fluid/cellDecomposition` for same-rank MPI decomposition).
+- `prepMonolithicCHT` extracts `constant/fluid/polyMesh` + region addressing from `constant/polyMesh`,
+  preserving fluid-side `cellZones` (e.g. porous filters, fan actuator zones, MRF zones), generating
+  optional `-cellWeights` for load-balanced decomposition, and writing `constant/fluid/cellDecomposition`
+  with `-decomposeMap` for same-rank MPI decomposition.
 - Solid-fluid internal (and processor-crossing) faces use exact series conductance
   `Gf = 1 / (deltaF/kappaEff_f,w + deltaS/kappa_s + Rc)` encoded in `kappaFace = Gf / nonOrthDeltaCoeffs`;
   solid-solid faces use distance-weighted harmonic conductivity; explicit non-orthogonal flux is masked
   at solid-fluid and high-contrast interfaces.
-- Recommended `region0` `system/fvSolution`: `PBiCGStab` with `GAMG` preconditioner, and
+- Supports orthotropic and arbitrarily rotated anisotropic solid conductivity (`Kappa` / `KappaTensor` +
+  `coordinateSystem`), temperature-dependent solid properties (`kappa(T)`, `Cv(T)`, `Q(T)`), contact
+  resistance (`faceZone` and `zonePair`), multi-layer thin shells (`shells`), fluid radiation (`fvDOM`,
+  `viewFactor`), multi-fluid regions (`fluidRegions`), phase-change Level 1–2 (enthalpy-porosity PCM,
+  surface condensation, boiling/evaporation), and steady-state automatic convergence stopping
+  (`convergenceControl { enabled; minIter; window; tempTol; balanceTol; writeFinal; }`).
+- Recommended `region0` `system/fvSolution`: `PBiCGStab` with `GAMG` preconditioner, `maxIter 200;`, and
   `relaxationFactors { equations { T 1.0; } }` (never use Patankar implicit relaxation < 1 on high-κ
   metals; use optional explicit `fields { T 0.7; }` for strong buoyancy).
 - Registers a lightweight `thermophysicalTransportModel` adapter on `region0` so standard
@@ -477,13 +485,19 @@ ddt(rhoC, T) + div(phiCp, T) - laplacian(kappaFace, T) = qVol + Sfluid + div(non
 Checks:
 - `Test-monolithicCHT`: unit tests for Layer 1 interface math (`monolithicInterfaceMath.H`: harmonic
   conductivity, series conductance, wall temperature & flux continuity with/without contact resistance,
-  and conductivity jump masking).
+  anisotropy, shell conduction, phase change, and conductivity jump masking).
 - `tutorials/monolithicCHT/slab1d/Allrun`: 1-D composite slab (Al 200 and Cu 400 W/(m K) + air)
   against the exact analytical heat flux and interface temperature (err < 0.01 %).
 - `tutorials/monolithicCHT/ductBlock/Allrun`: 3-D laminar duct with heated aluminium block (Q = 5 W):
   serial energy balance (< 1 %), 2-processor MPI run cutting across the solid-fluid interface
   (processor-crossing interface faces coupled, < 0.1 % vs serial), and `0 -> 50 -> 150` restart
   consistency (< 0.05 %).
+- `tutorials/monolithicCHT/industrialValidation/Allrun`: industrial edge-case suite verifying
+  (B7) automatic steady-state convergence stop (`convergenceControl`),
+  (B5) high-y⁺ (`y⁺ ≈ 54`) turbulent `kOmegaSST` + `alphatJayatillekeWallFunction` parity against
+  standard `foamMultiRun` (`|ΔT| < 0.001 K` with >8× fewer iterations), and
+  (B4) Darcy–Forchheimer porous filter + internal fan momentum source coexistence with preserved
+  fluid `cellZones`.
 
 ## Build
 
