@@ -246,6 +246,68 @@ class monolithicEnergy
         };
 
 
+        //- Per-zone solid PCM phase-change specification (Level 1)
+        struct ZonePcm
+        {
+            label zoneID;
+            scalar rho;
+            scalar CvSolid;
+            scalar CvLiquid;
+            symmTensor kappaSolid;
+            symmTensor kappaLiquid;
+            scalar L;
+            scalar Tsolidus;
+            scalar Tliquidus;
+            scalar relax;
+            label maxIter;
+            scalar tol;
+        };
+
+        //- Wall condensation & moist-air dew-point model state (Level 2A)
+        struct CondensationModel
+        {
+            bool active;
+            bool initialised;
+            word fluidRegionName;
+            label fluidIdx;
+            scalar YvInlet;
+            scalar Sc;
+            scalar Sct;
+            scalar hfg;
+            scalar pRef;
+            scalar relax;
+            wordList extraPatches;
+            autoPtr<volScalarField> YvPtr;
+            autoPtr<volScalarField> TdewPtr;
+            autoPtr<volScalarField> RHPtr;
+            autoPtr<volScalarField> mDotCondPtr;
+            scalarField qCondIface;
+            scalarField qCondProcIface;
+            List<scalarField> qCondExtraPatch;
+        };
+
+        //- Wall subcooled nucleate boiling model state (Level 2B, Rohsenow)
+        struct WallBoilingModel
+        {
+            bool active;
+            bool initialised;
+            word fluidRegionName;
+            label fluidIdx;
+            scalar Tsat;
+            scalar hfg;
+            scalar rhoV;
+            scalar sigma;
+            scalar Csf;
+            scalar nExp;
+            scalar gMag;
+            scalar suppression;
+            scalar qCHF;
+            scalar relax;
+            autoPtr<volScalarField> qBoilingPtr;
+            scalarField hBoilIface;
+            scalarField hBoilProcIface;
+        };
+
         //- Per-fluid-region addressing, interface records, and radiation state
         struct FluidRegionView
         {
@@ -287,6 +349,10 @@ class monolithicEnergy
         volScalarField rhoC_;
         volScalarField qVol_;
         volScalarField qVolSp_;
+        volScalarField pcmSu_;
+        volScalarField pcmSp_;
+        volScalarField condSu_;
+        volScalarField condSp_;
         volScalarField Sfluid_;
         volScalarField qr_;
         volScalarField radSu_;
@@ -313,6 +379,12 @@ class monolithicEnergy
         bool hasTempDepRhoC_;
         PtrList<ZoneHeatSource> heatSources_;
         PtrList<ZoneTempProperty> tempProps_;
+        PtrList<ZonePcm> pcmZones_;
+        autoPtr<volScalarField> alphaLPtr_;
+        label pcmMaxIter_;
+        scalar pcmTol_;
+        CondensationModel condensation_;
+        WallBoilingModel wallBoiling_;
 
         bool addressingReady_;
 
@@ -360,6 +432,23 @@ class monolithicEnergy
 
         //- Refresh kappaEff_, kappaFace_, phi_, phiCp_, and Sfluid_
         void updateCoefficients();
+
+        //- Assemble Voller-Swaminathan PCM latent sources and phase properties
+        void assemblePcmSources(const scalarField& alphaOld);
+
+        //- Update PCM liquid fraction alphaL from solved T and return max diff
+        scalar updatePcmLiquidFraction();
+
+        //- Initialise Level 2 condensation and wall boiling models lazily
+        void initPhaseChangeModels();
+
+        //- Solve water-vapour transport and couple wall condensation latent
+        //  heat flux into condSu_ / condSp_
+        void updateCondensation();
+
+        //- Evaluate Rohsenow wall nucleate boiling conductance and update
+        //  interface kappaFace_
+        void updateWallBoiling();
 
         //- Compute interface-aware cell gradient of T (avoids fluid-solid
         //  stencil pollution across high-contrast material interfaces)

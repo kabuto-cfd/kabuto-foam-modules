@@ -671,13 +671,29 @@ void Foam::solvers::monolithicEnergy::syncFluidThermo()
             const bool useQr =
                 fv.radiationActive
              && (fv.qrIface.size() == ifaceKappaF.size());
+            const bool useBoil =
+                wallBoiling_.active
+             && wallBoiling_.initialised
+             && (wallBoiling_.fluidIdx == ri);
+            const bool useCond =
+                condensation_.active
+             && condensation_.initialised
+             && (condensation_.fluidIdx == ri);
 
             forAll(fv.ifaceFaces, idx)
             {
                 const InterfaceFace& rec = fv.ifaceFaces[idx];
-                const scalar kfW = ifaceKappaF[rec.fluidLocalFacei];
-                const scalar qrf =
+                scalar kfW = ifaceKappaF[rec.fluidLocalFacei];
+                if (useBoil)
+                {
+                    kfW += wallBoiling_.hBoilIface[idx]*rec.deltaF;
+                }
+                scalar qrf =
                     useQr ? fv.qrIface[rec.fluidLocalFacei] : scalar(0);
+                if (useCond)
+                {
+                    qrf += condensation_.qCondIface[idx];
+                }
                 TwPatch[rec.fluidLocalFacei] =
                     monolithicCHT::interfaceWallTemperatureWithQr
                     (
@@ -707,9 +723,17 @@ void Foam::solvers::monolithicEnergy::syncFluidThermo()
                             T_.boundaryField()[rec.patchi]
                                 .patchNeighbourField();
                     }
-                    const scalar kfW = ifaceKappaF[rec.fluidLocalFacei];
-                    const scalar qrf =
+                    scalar kfW = ifaceKappaF[rec.fluidLocalFacei];
+                    if (useBoil)
+                    {
+                        kfW += wallBoiling_.hBoilProcIface[idx]*rec.deltaF;
+                    }
+                    scalar qrf =
                         useQr ? fv.qrIface[rec.fluidLocalFacei] : scalar(0);
+                    if (useCond)
+                    {
+                        qrf += condensation_.qCondProcIface[idx];
+                    }
                     TwPatch[rec.fluidLocalFacei] =
                         monolithicCHT::interfaceWallTemperatureWithQr
                         (

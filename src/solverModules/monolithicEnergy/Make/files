@@ -3,6 +3,7 @@ monolithicShellRegion.C
 monolithicEnergyAddressing.C
 monolithicEnergyCoefficients.C
 monolithicEnergyRadiation.C
+monolithicEnergyPhaseChange.C
 monolithicEnergy.C
 
 LIB = $(FOAM_USER_LIBBIN)/libmonolithicEnergySolver

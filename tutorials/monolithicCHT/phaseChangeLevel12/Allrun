@@ -1,0 +1,35 @@
+#!/bin/sh
+set -e
+cd "${0%/*}" || exit 1
+
+run_serial() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        foamMultiRun > log.foamMultiRun 2>&1
+    )
+}
+
+run_pcm_restart() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        foamMultiRun > log.foamMultiRun.part1 2>&1
+        sed -i 's/^endTime         20;/endTime         50;/' system/controlDict
+        foamMultiRun > log.foamMultiRun.part2 2>&1
+    )
+}
+
+run_pcm_restart pcm_lumped_melt
+run_serial      pcm_stefan_1d
+run_serial      condensation_cold
+run_serial      condensation_dry
+run_serial      wall_boiling_plate
+
+python3 check.py
