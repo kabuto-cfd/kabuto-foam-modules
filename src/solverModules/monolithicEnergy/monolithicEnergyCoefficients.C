@@ -25,6 +25,8 @@ License
 #include "fluidThermo.H"
 #include "uniformDimensionedFields.H"
 #include "fvcDiv.H"
+#include "fvcSurfaceIntegrate.H"
+#include "extrapolatedCalculatedFvPatchFields.H"
 #include "surfaceInterpolate.H"
 #include "syncTools.H"
 
@@ -67,6 +69,13 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
         rcCell[c] = fRho[fc]*fCp[fc];
     }
     kappaEff_.correctBoundaryConditions();
+    rhoC_.correctBoundaryConditions();
+
+    if (!rhoCInitialised_)
+    {
+        rhoC_.oldTimeRef() = rhoC_;
+        rhoCInitialised_ = true;
+    }
 
     // Boundary patch kappaEff_ and kappaFace_ default values
     // (solid external boundary faces project orthotropic K onto boundary n)
@@ -286,6 +295,11 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
         }
     }
 
+    forAll(shells_, si)
+    {
+        shells_[si].zeroDecoupledKappa(kappaFace_);
+    }
+
     // 3. Mass flux phi_ [kg/s] and convective flux phiCp_ [W/K]
     phi_ = dimensionedScalar(phi_.dimensions(), 0);
     phiCp_ = dimensionedScalar(phiCp_.dimensions(), 0);
@@ -365,6 +379,207 @@ void Foam::solvers::monolithicEnergy::updateCoefficients()
 }
 
 
+Foam::tmp<Foam::volVectorField>
+Foam::solvers::monolithicEnergy::computeInterfaceAwareGradT() const
+{
+    tmp<volVectorField> tGradT
+    (
+        volVectorField::New
+        (
+            "gradT",
+            mesh,
+            dimensionedVector(dimTemperature/dimLength, Zero),
+            extrapolatedCalculatedFvPatchVectorField::typeName
+        )
+    );
+    volVectorField& gradT = tGradT.ref();
+    gradT.internalFieldRef() =
+        fvc::surfaceIntegrate(mesh.Sf()*fvc::interpolate(T_));
+    vectorField& gInt = gradT.primitiveFieldRef();
+
+    const scalarField& Tfull = T_.primitiveField();
+    const scalarField& V = mesh.V().primitiveField();
+    const vectorField& Sf = mesh.Sf().primitiveField();
+    const scalarField& w = mesh.weights().primitiveField();
+    const labelUList& own = mesh.owner();
+    const labelUList& nei = mesh.neighbour();
+
+    const fvMesh& fluidMesh = runTime.lookupObject<fvMesh>(fluidRegionName_);
+    const thermophysicalTransportModel& fTTM =
+        fluidMesh.lookupType<thermophysicalTransportModel>();
+    const tmp<scalarField> tIfaceKappa = fTTM.kappaEff(fluidInterfacePatchID_);
+    const scalarField& ifaceKappaF = tIfaceKappa();
+
+    // 1. Replace linear face T with side-specific interface Tw on local
+    //    solid-fluid faces so solid cells never see fluid T in their gradient
+    const bool useQr =
+        radiationActive_ && (qrIface_.size() == ifaceKappaF.size());
+    forAll(ifaceFaces_, idx)
+    {
+        const InterfaceFace& rec = ifaceFaces_[idx];
+        const label fi = rec.fullFacei;
+        const scalar Tf = Tfull[rec.fluidCelli];
+        const scalar Ts = Tfull[rec.solidCelli];
+        const scalar kfW = max(ifaceKappaF[rec.fluidLocalFacei], scalar(1e-30));
+        const scalar ksN = max(rec.kappaSNormal, scalar(1e-30));
+        const scalar qrf = useQr ? qrIface_[rec.fluidLocalFacei] : scalar(0);
+        const scalar TwF =
+            monolithicCHT::interfaceWallTemperatureWithQr
+            (
+                Tf,
+                Ts,
+                rec.deltaF,
+                kfW,
+                rec.deltaS,
+                ksN,
+                rec.Rc,
+                qrf
+            );
+        const scalar TwS =
+            monolithicCHT::solidSideWallTemperatureWithQr
+            (
+                Tf,
+                Ts,
+                rec.deltaF,
+                kfW,
+                rec.deltaS,
+                ksN,
+                rec.Rc,
+                qrf
+            );
+        const scalar TfLin =
+            w[fi]*Tfull[own[fi]] + (scalar(1) - w[fi])*Tfull[nei[fi]];
+
+        if (rec.fluidIsOwner)
+        {
+            gInt[rec.fluidCelli] += ((TwF - TfLin)/V[rec.fluidCelli])*Sf[fi];
+            gInt[rec.solidCelli] -= ((TwS - TfLin)/V[rec.solidCelli])*Sf[fi];
+        }
+        else
+        {
+            gInt[rec.solidCelli] += ((TwS - TfLin)/V[rec.solidCelli])*Sf[fi];
+            gInt[rec.fluidCelli] -= ((TwF - TfLin)/V[rec.fluidCelli])*Sf[fi];
+        }
+    }
+
+    // 2. Replace linear face T on solid-solid contact-resistance faces
+    forAll(solidContactFaces_, idx)
+    {
+        const SolidContactFace& sc = solidContactFaces_[idx];
+        const label fi = sc.fullFacei;
+        const label o = own[fi];
+        const label n = nei[fi];
+        const scalar ko = max(sc.kappaOwnNormal, scalar(1e-30));
+        const scalar kn = max(sc.kappaNeiNormal, scalar(1e-30));
+        const scalar Gf =
+            monolithicCHT::seriesConductance
+            (
+                sc.deltaOwn,
+                ko,
+                sc.deltaNei,
+                kn,
+                sc.Rc
+            );
+        const scalar qf = Gf*(Tfull[n] - Tfull[o]);
+        const scalar TwO = Tfull[o] + (max(sc.deltaOwn, scalar(1e-12))/ko)*qf;
+        const scalar TwN = Tfull[n] - (max(sc.deltaNei, scalar(1e-12))/kn)*qf;
+        const scalar TfLin = w[fi]*Tfull[o] + (scalar(1) - w[fi])*Tfull[n];
+
+        gInt[o] += ((TwO - TfLin)/V[o])*Sf[fi];
+        gInt[n] -= ((TwN - TfLin)/V[n])*Sf[fi];
+    }
+
+    // 3. Correct processor-crossing solid-fluid faces
+    if (Pstream::parRun() && !procIfaceFaces_.empty())
+    {
+        scalarField bndKappaFw(mesh.nFaces() - mesh.nInternalFaces(), 0);
+        scalarField bndQr(mesh.nFaces() - mesh.nInternalFaces(), 0);
+        forAll(procIfaceFaces_, idx)
+        {
+            const ProcInterfaceFace& rec = procIfaceFaces_[idx];
+            if (rec.ownerIsFluid)
+            {
+                bndKappaFw[rec.bfi] = ifaceKappaF[rec.fluidLocalFacei];
+                if (useQr)
+                {
+                    bndQr[rec.bfi] = qrIface_[rec.fluidLocalFacei];
+                }
+            }
+        }
+        syncTools::swapBoundaryFaceList(mesh, bndKappaFw);
+        if (useQr)
+        {
+            syncTools::swapBoundaryFaceList(mesh, bndQr);
+        }
+
+        const surfaceScalarField::Boundary& wBf =
+            mesh.weights().boundaryField();
+        List<tmp<scalarField>> neiTByPatch(mesh.boundary().size());
+        forAll(procIfaceFaces_, idx)
+        {
+            const ProcInterfaceFace& rec = procIfaceFaces_[idx];
+            if (!neiTByPatch[rec.patchi].valid())
+            {
+                neiTByPatch[rec.patchi] =
+                    T_.boundaryField()[rec.patchi].patchNeighbourField();
+            }
+            const scalar Town = Tfull[rec.ownerCelli];
+            const scalar Tnei = neiTByPatch[rec.patchi]()[rec.localFacei];
+            const scalar Tf = rec.ownerIsFluid ? Town : Tnei;
+            const scalar Ts = rec.ownerIsFluid ? Tnei : Town;
+            const scalar kfW =
+                max
+                (
+                    rec.ownerIsFluid
+                  ? ifaceKappaF[rec.fluidLocalFacei]
+                  : bndKappaFw[rec.bfi],
+                    scalar(1e-30)
+                );
+            const scalar ksN = max(rec.kappaSNormal, scalar(1e-30));
+            const scalar qrf =
+                useQr
+              ? (rec.ownerIsFluid
+                   ? qrIface_[rec.fluidLocalFacei]
+                   : bndQr[rec.bfi])
+              : scalar(0);
+            const scalar TwOwn =
+                rec.ownerIsFluid
+              ? monolithicCHT::interfaceWallTemperatureWithQr
+                (
+                    Tf,
+                    Ts,
+                    rec.deltaF,
+                    kfW,
+                    rec.deltaS,
+                    ksN,
+                    rec.Rc,
+                    qrf
+                )
+              : monolithicCHT::solidSideWallTemperatureWithQr
+                (
+                    Tf,
+                    Ts,
+                    rec.deltaF,
+                    kfW,
+                    rec.deltaS,
+                    ksN,
+                    rec.Rc,
+                    qrf
+                );
+            const scalar pw = wBf[rec.patchi][rec.localFacei];
+            const scalar TfLin = pw*Town + (scalar(1) - pw)*Tnei;
+            const vector& sfp =
+                mesh.Sf().boundaryField()[rec.patchi][rec.localFacei];
+
+            gInt[rec.ownerCelli] += ((TwOwn - TfLin)/V[rec.ownerCelli])*sfp;
+        }
+    }
+
+    gradT.correctBoundaryConditions();
+    return tGradT;
+}
+
+
 void Foam::solvers::monolithicEnergy::syncFluidThermo()
 {
     const fvMesh& fluidMesh = runTime.lookupObject<fvMesh>(fluidRegionName_);
@@ -387,29 +602,26 @@ void Foam::solvers::monolithicEnergy::syncFluidThermo()
     const tmp<scalarField> tIfaceKappa = fTTM.kappaEff(fluidInterfacePatchID_);
     const scalarField& ifaceKappaF = tIfaceKappa();
     fvPatchScalarField& TwPatch = Tf.boundaryFieldRef()[fluidInterfacePatchID_];
+    const bool useQr =
+        radiationActive_ && (qrIface_.size() == ifaceKappaF.size());
 
     // Local internal solid-fluid faces
     forAll(ifaceFaces_, idx)
     {
         const InterfaceFace& rec = ifaceFaces_[idx];
         const scalar kfW = ifaceKappaF[rec.fluidLocalFacei];
-        const scalar Gf =
-            monolithicCHT::seriesConductance
-            (
-                rec.deltaF,
-                kfW,
-                rec.deltaS,
-                rec.kappaSNormal,
-                rec.Rc
-            );
+        const scalar qrf = useQr ? qrIface_[rec.fluidLocalFacei] : scalar(0);
         TwPatch[rec.fluidLocalFacei] =
-            monolithicCHT::interfaceWallTemperature
+            monolithicCHT::interfaceWallTemperatureWithQr
             (
                 Tfull[rec.fluidCelli],
                 Tfull[rec.solidCelli],
                 rec.deltaF,
                 kfW,
-                Gf
+                rec.deltaS,
+                rec.kappaSNormal,
+                rec.Rc,
+                qrf
             );
     }
 
@@ -430,23 +642,19 @@ void Foam::solvers::monolithicEnergy::syncFluidThermo()
                     T_.boundaryField()[rec.patchi].patchNeighbourField();
             }
             const scalar kfW = ifaceKappaF[rec.fluidLocalFacei];
-            const scalar Gf =
-                monolithicCHT::seriesConductance
-                (
-                    rec.deltaF,
-                    kfW,
-                    rec.deltaS,
-                    rec.kappaSNormal,
-                    rec.Rc
-                );
+            const scalar qrf =
+                useQr ? qrIface_[rec.fluidLocalFacei] : scalar(0);
             TwPatch[rec.fluidLocalFacei] =
-                monolithicCHT::interfaceWallTemperature
+                monolithicCHT::interfaceWallTemperatureWithQr
                 (
                     Tfull[rec.ownerCelli],
                     neiTByPatch[rec.patchi]()[rec.localFacei],
                     rec.deltaF,
                     kfW,
-                    Gf
+                    rec.deltaS,
+                    rec.kappaSNormal,
+                    rec.Rc,
+                    qrf
                 );
         }
     }

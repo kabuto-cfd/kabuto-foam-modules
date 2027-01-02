@@ -1,0 +1,41 @@
+#!/bin/sh
+set -e
+cd "${0%/*}" || exit 1
+
+run_serial() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        if [ -f system/topoSetDict ]; then
+            topoSet > log.topoSet 2>&1
+        fi
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        foamMultiRun > log.foamMultiRun 2>&1
+    )
+}
+
+run_par2() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        decomposePar -force > log.decomposePar 2>&1
+        prepMonolithicCHT -decomposeMap > log.prepMonolithicCHT.map 2>&1
+        cp system/decomposeParDict system/decomposeParDict.orig
+        cp system/fluid/decomposeParDict system/decomposeParDict
+        decomposePar -region fluid > log.decomposePar.fluid 2>&1
+        mv system/decomposeParDict.orig system/decomposeParDict
+        mpirun --oversubscribe -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1
+    )
+}
+
+run_serial fin_patch
+run_par2   fin_par2
+run_serial baffle_internal
+run_serial transient_shell
+
+python3 check.py

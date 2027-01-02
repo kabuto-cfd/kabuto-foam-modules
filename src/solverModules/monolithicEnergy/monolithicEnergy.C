@@ -24,6 +24,7 @@ License
 #include "fvmDdt.H"
 #include "fvmDiv.H"
 #include "fvmLaplacian.H"
+#include "fvmSup.H"
 #include "fvcDiv.H"
 #include "fvcGrad.H"
 #include "surfaceInterpolate.H"
@@ -145,6 +146,26 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     (
         solidProperties_.lookupOrDefault<scalar>("kappaJumpMaskRatio", 10)
     ),
+    nonOrthoLimit_
+    (
+        solidProperties_.lookupOrDefault<scalar>("nonOrthoLimit", 0.5)
+    ),
+    qrName_
+    (
+        solidProperties_.lookupOrDefault<word>("qrName", "qr")
+    ),
+    qrRelax_
+    (
+        solidProperties_.lookupOrDefault<scalar>("qrRelax", 1)
+    ),
+    radLinearizationEmissivity_
+    (
+        solidProperties_.lookupOrDefault<scalar>
+        (
+            "radLinearizationEmissivity",
+            0.5
+        )
+    ),
 
     T_
     (
@@ -229,6 +250,76 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
         dimensionedScalar(dimPower/dimVolume, 0)
     ),
 
+    qr_
+    (
+        IOobject
+        (
+            qrName_,
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/dimArea, 0)
+    ),
+
+    radSu_
+    (
+        IOobject
+        (
+            "radSu",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/dimVolume, 0)
+    ),
+
+    radSp_
+    (
+        IOobject
+        (
+            "radSp",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/(dimVolume*dimTemperature), 0)
+    ),
+
+    shellSu_
+    (
+        IOobject
+        (
+            "shellSu",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/dimVolume, 0)
+    ),
+
+    shellSp_
+    (
+        IOobject
+        (
+            "shellSp",
+            runTime.name(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE
+        ),
+        mesh,
+        dimensionedScalar(dimPower/(dimVolume*dimTemperature), 0)
+    ),
+
     phi_
     (
         IOobject
@@ -275,6 +366,10 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     (
         new monolithicThermophysicalTransport(mesh, T_, kappaEff_)
     ),
+    radiationPtr_(nullptr),
+    radiationChecked_(false),
+    radiationActive_(false),
+    rhoCInitialised_(false),
 
     isSolid_(mesh.nCells(), false),
     kappaSolidVec_(mesh.nCells(), vector(10, 10, 10)),
@@ -317,8 +412,8 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
         }
     }
 
-    scalarField& qCells = qVol_.primitiveFieldRef();
     const scalarField& V = mesh.V().primitiveField();
+    DynamicList<ZoneHeatSource*> srcList;
 
     if (solidProperties_.found("zones"))
     {
@@ -352,34 +447,46 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
 
             if (zDict.found("Q"))
             {
-                const scalar Q = zDict.lookup<scalar>("Q");
-                const scalar qDensity = Q/max(Vtot, vSmall);
-                if (zoneID != -1)
-                {
-                    const labelList& cells = mesh.cellZones()[zoneID];
-                    forAll(cells, i)
-                    {
-                        qCells[cells[i]] += qDensity;
-                    }
-                }
+                ZoneHeatSource* src = new ZoneHeatSource();
+                src->zoneID = zoneID;
+                src->Vtot = Vtot;
+                src->isTotalPower = true;
+                src->func =
+                    Function1<scalar>::New
+                    (
+                        "Q",
+                        runTime.userUnits(),
+                        dimPower,
+                        zDict
+                    );
+                const scalar Q0 = src->func->value(runTime.value());
+                const scalar q0 = Q0/max(Vtot, vSmall);
+                srcList.append(src);
+
                 Info<< typeName << ": zone '" << zName
-                    << "' Kappa=" << zKappaVec << " W/mK, Q=" << Q
-                    << " W (V=" << Vtot << " m^3, q=" << qDensity
+                    << "' Kappa=" << zKappaVec << " W/mK, Q(t0)=" << Q0
+                    << " W (V=" << Vtot << " m^3, q=" << q0
                     << " W/m^3)" << endl;
             }
             else if (zDict.found("q"))
             {
-                const scalar qDensity = zDict.lookup<scalar>("q");
-                if (zoneID != -1)
-                {
-                    const labelList& cells = mesh.cellZones()[zoneID];
-                    forAll(cells, i)
-                    {
-                        qCells[cells[i]] += qDensity;
-                    }
-                }
+                ZoneHeatSource* src = new ZoneHeatSource();
+                src->zoneID = zoneID;
+                src->Vtot = Vtot;
+                src->isTotalPower = false;
+                src->func =
+                    Function1<scalar>::New
+                    (
+                        "q",
+                        runTime.userUnits(),
+                        dimPower/dimVolume,
+                        zDict
+                    );
+                const scalar q0 = src->func->value(runTime.value());
+                srcList.append(src);
+
                 Info<< typeName << ": zone '" << zName
-                    << "' Kappa=" << zKappaVec << " W/mK, q=" << qDensity
+                    << "' Kappa=" << zKappaVec << " W/mK, q(t0)=" << q0
                     << " W/m^3" << endl;
             }
             else
@@ -391,17 +498,48 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     }
     solidZoneNames_.transfer(tagNames);
 
+    heatSources_.setSize(srcList.size());
+    forAll(srcList, i)
+    {
+        heatSources_.set(i, srcList[i]);
+    }
+    updateHeatSources();
+
     scalarField& kCell = kappaEff_.primitiveFieldRef();
+    scalarField& rcCell = rhoC_.primitiveFieldRef();
     forAll(isSolid_, c)
     {
         if (isSolid_[c])
         {
             const vector& kv = kappaSolidVec_[c];
             kCell[c] = (kv.x() + kv.y() + kv.z())/3;
+            rcCell[c] = rhoCSolid_[c];
+        }
+    }
+
+    if (solidProperties_.found("shells"))
+    {
+        const dictionary& shellsDict = solidProperties_.subDict("shells");
+        DynamicList<monolithicShellRegion*> sList;
+        forAllConstIter(dictionary, shellsDict, iter)
+        {
+            const word& sName = iter().keyword();
+            const dictionary& sDict = iter().dict();
+            sList.append(new monolithicShellRegion(mesh, sName, sDict, T_));
+        }
+        shells_.setSize(sList.size());
+        forAll(sList, i)
+        {
+            shells_.set(i, sList[i]);
         }
     }
 
     read();
+
+    if (runTime.foundObject<fvMesh>(fluidRegionName_))
+    {
+        initRadiation();
+    }
 }
 
 
@@ -450,17 +588,44 @@ void Foam::solvers::monolithicEnergy::momentumPredictor()
 {}
 
 
+void Foam::solvers::monolithicEnergy::updateHeatSources()
+{
+    scalarField& qCells = qVol_.primitiveFieldRef();
+    qCells = 0;
+
+    const scalar t = runTime.value();
+    forAll(heatSources_, i)
+    {
+        const ZoneHeatSource& src = heatSources_[i];
+        if (src.zoneID == -1)
+        {
+            continue;
+        }
+        const scalar val = src.func->value(t);
+        const scalar qDensity =
+            src.isTotalPower ? val/max(src.Vtot, vSmall) : val;
+        const labelList& cells = mesh.cellZones()[src.zoneID];
+        forAll(cells, ci)
+        {
+            qCells[cells[ci]] += qDensity;
+        }
+    }
+}
+
+
 void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
 {
     initAddressing();
+    updateHeatSources();
     updateCoefficients();
+    updateRadiation();
 
     T_.storePrevIter();
 
     while (pimple.correctNonOrthogonal())
     {
-        const tmp<surfaceVectorField> tGradTf =
-            fvc::interpolate(fvc::grad(T_));
+        const tmp<volVectorField> tGradT = computeInterfaceAwareGradT();
+        const tmp<surfaceVectorField> tGradTf = fvc::interpolate(tGradT());
         const surfaceVectorField& gradTf = tGradTf();
 
         tmp<surfaceScalarField> tNonOrthoFlux
@@ -470,6 +635,14 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
         );
         surfaceScalarField& nonOrthoFlux = tNonOrthoFlux.ref();
 
+        const labelUList& own = mesh.owner();
+        const labelUList& nei = mesh.neighbour();
+        const scalarField& TInt = T_.primitiveField();
+        const scalarField& kFace = kappaFace_.primitiveField();
+        const scalarField& magSf = mesh.magSf().primitiveField();
+        const scalarField& nonOrthDelta =
+            mesh.nonOrthDeltaCoeffs().primitiveField();
+
         scalarField& nofInt = nonOrthoFlux.primitiveFieldRef();
         forAll(nonOrthoMask_, fi)
         {
@@ -477,12 +650,22 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
             {
                 nofInt[fi] = 0;
             }
+            else if (nonOrthoLimit_ >= 0)
+            {
+                const scalar orth =
+                    kFace[fi]*magSf[fi]*nonOrthDelta[fi]
+                   *(TInt[nei[fi]] - TInt[own[fi]]);
+                const scalar cap = nonOrthoLimit_*mag(orth);
+                if (mag(nofInt[fi]) > cap)
+                {
+                    nofInt[fi] = sign(nofInt[fi])*cap;
+                }
+            }
         }
 
         // Tangential anisotropic cross-diffusion on unmasked internal faces
         if (hasAnisoSolid_ && !anisoCrossFaces_.empty())
         {
-            const scalarField& magSf = mesh.magSf().primitiveField();
             const vectorField& gradTInt = gradTf.primitiveField();
             forAll(anisoCrossFaces_, idx)
             {
@@ -492,7 +675,9 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
             }
         }
 
-        // Mask coupled (processor) interfaces & add coupled cross-diffusion
+        // Mask coupled (processor) interfaces & limit non-orthogonal flux
+        const surfaceScalarField::Boundary& nonOrthDeltaBf =
+            mesh.nonOrthDeltaCoeffs().boundaryField();
         forAll(mesh.boundary(), pi)
         {
             const fvPatch& fvp = mesh.boundary()[pi];
@@ -502,12 +687,33 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
             }
             fvsPatchScalarField& nofP = nonOrthoFlux.boundaryFieldRef()[pi];
             const label start = fvp.start();
+            tmp<scalarField> tOwnT;
+            tmp<scalarField> tNeiT;
+            if (nonOrthoLimit_ >= 0)
+            {
+                tOwnT = T_.boundaryField()[pi].patchInternalField();
+                tNeiT = T_.boundaryField()[pi].patchNeighbourField();
+            }
+            const fvsPatchScalarField& kfP = kappaFace_.boundaryField()[pi];
+            const scalarField& magSfP = mesh.magSf().boundaryField()[pi];
+            const scalarField& nodP = nonOrthDeltaBf[pi];
             forAll(nofP, lf)
             {
                 const label bfi = (start + lf) - mesh.nInternalFaces();
                 if (nonOrthoMaskBoundary_[bfi])
                 {
                     nofP[lf] = 0;
+                }
+                else if (nonOrthoLimit_ >= 0)
+                {
+                    const scalar orth =
+                        kfP[lf]*magSfP[lf]*nodP[lf]
+                       *(tNeiT()[lf] - tOwnT()[lf]);
+                    const scalar cap = nonOrthoLimit_*mag(orth);
+                    if (mag(nofP[lf]) > cap)
+                    {
+                        nofP[lf] = sign(nofP[lf])*cap;
+                    }
                 }
             }
         }
@@ -529,6 +735,21 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
             }
         }
 
+        shellSu_ = dimensionedScalar(shellSu_.dimensions(), 0);
+        shellSp_ = dimensionedScalar(shellSp_.dimensions(), 0);
+        forAll(shells_, si)
+        {
+            shells_[si].solveAndCouple
+            (
+                T_,
+                isSolid_,
+                kappaEff_,
+                kappaSolidVec_,
+                shellSu_,
+                shellSp_
+            );
+        }
+
         fvScalarMatrix TEqn
         (
             fvm::ddt(rhoC_, T_)
@@ -537,6 +758,10 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
          ==
             qVol_
           + Sfluid_
+          + radSu_
+          + fvm::Sp(radSp_, T_)
+          + shellSu_
+          + fvm::Sp(shellSp_, T_)
           + fvc::div(nonOrthoFlux)
           + fvModels().source(rhoC_, T_)
         );
@@ -552,6 +777,18 @@ void Foam::solvers::monolithicEnergy::thermophysicalPredictor()
 
     // Optional explicit field relaxation (safe for high-k metals)
     T_.relax();
+
+    forAll(shells_, si)
+    {
+        shells_[si].postUpdate
+        (
+            T_,
+            isSolid_,
+            kappaEff_,
+            kappaSolidVec_,
+            runTime.writeTime() || runTime.timeIndex() <= 1
+        );
+    }
 
     syncFluidThermo();
 }

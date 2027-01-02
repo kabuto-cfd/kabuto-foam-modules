@@ -75,6 +75,11 @@ Usage
         includeBuoyancyWork      | Include rho*(U & g) source   | no  | true
         interfaceNonOrthoMask    | Mask interface non-ortho     | no  | true
         kappaJumpMaskRatio       | Solid kappa ratio for mask   | no  | 10
+        nonOrthoLimit            | Non-ortho flux cap (<0 off)  | no  | 0.5
+        qrName                   | Fluid radiation flux field   | no  | qr
+        qrRelax                  | Interface qr relaxation      | no  | 1
+        radLinearizationEmissivity| Implicit 4*e*sigma*T^3 stab | no  | 0.5
+        shells                   | Dict of 0-thickness shells   | no  |
     \endtable
 
     Important fvSchemes / fvSolution settings on region0:
@@ -110,8 +115,11 @@ SourceFiles
     monolithicEnergy.C
     monolithicEnergyAddressing.C
     monolithicEnergyCoefficients.C
+    monolithicEnergyRadiation.C
+    monolithicShellRegion.C
     monolithicThermophysicalTransport.C
     monolithicInterfaceMath.H
+    monolithicShellMath.H
 
 \*---------------------------------------------------------------------------*/
 
@@ -121,7 +129,10 @@ SourceFiles
 #include "solver.H"
 #include "volFields.H"
 #include "surfaceFields.H"
+#include "Function1.H"
+#include "radiationModel.H"
 #include "monolithicThermophysicalTransport.H"
+#include "monolithicShellRegion.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -210,6 +221,15 @@ class monolithicEnergy
             scalar Rc;
         };
 
+        //- Per-zone time-varying volumetric or total power heat source
+        struct ZoneHeatSource
+        {
+            label zoneID;
+            scalar Vtot;
+            bool isTotalPower;
+            autoPtr<Function1<scalar>> func;
+        };
+
 
     // Private Data
 
@@ -222,6 +242,10 @@ class monolithicEnergy
         bool includeBuoyancyWork_;
         bool interfaceNonOrthoMask_;
         scalar kappaJumpMaskRatio_;
+        scalar nonOrthoLimit_;
+        word qrName_;
+        scalar qrRelax_;
+        scalar radLinearizationEmissivity_;
 
         volScalarField T_;
         volVectorField U_;
@@ -229,11 +253,22 @@ class monolithicEnergy
         volScalarField rhoC_;
         volScalarField qVol_;
         volScalarField Sfluid_;
+        volScalarField qr_;
+        volScalarField radSu_;
+        volScalarField radSp_;
+        volScalarField shellSu_;
+        volScalarField shellSp_;
         surfaceScalarField phi_;
         surfaceScalarField phiCp_;
         surfaceScalarField kappaFace_;
 
         autoPtr<monolithicThermophysicalTransport> ttmAdapter_;
+        autoPtr<radiationModel> radiationPtr_;
+        bool radiationChecked_;
+        bool radiationActive_;
+        bool rhoCInitialised_;
+        scalarField qrIface_;
+        PtrList<monolithicShellRegion> shells_;
 
         boolList isSolid_;
         vectorField kappaSolidVec_;
@@ -241,6 +276,7 @@ class monolithicEnergy
         labelList solidZoneTag_;
         wordList solidZoneNames_;
         bool hasAnisoSolid_;
+        PtrList<ZoneHeatSource> heatSources_;
 
         bool addressingReady_;
         label fluidInterfacePatchID_;
@@ -282,8 +318,21 @@ class monolithicEnergy
         //- Build fluid <-> region0 addressing and precompute interface records
         void initAddressing();
 
+        //- Discover or construct OpenFOAM radiationModel on fluidMesh
+        void initRadiation();
+
+        //- Run radiationModel::correct() and map volumetric/interface qr terms
+        void updateRadiation();
+
+        //- Evaluate time-varying Function1 heat sources Q(t)/q(t) into qVol_
+        void updateHeatSources();
+
         //- Refresh kappaEff_, kappaFace_, phi_, phiCp_, and Sfluid_
         void updateCoefficients();
+
+        //- Compute interface-aware cell gradient of T (avoids fluid-solid
+        //  stencil pollution across high-contrast material interfaces)
+        tmp<volVectorField> computeInterfaceAwareGradT() const;
 
         //- Synchronise T, Tw, he, and thermo properties back to fluid region
         void syncFluidThermo();

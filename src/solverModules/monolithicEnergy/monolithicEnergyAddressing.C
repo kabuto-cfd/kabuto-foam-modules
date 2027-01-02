@@ -730,6 +730,11 @@ void Foam::solvers::monolithicEnergy::initAddressing()
     procIfaceFaces_.transfer(procIfaces);
     procSolidFaces_.transfer(procSolids);
 
+    forAll(shells_, si)
+    {
+        shells_[si].markDecoupledFaces(nonOrthoMask_, nonOrthoMaskBoundary_);
+    }
+
     const label nFluidTot =
         returnReduce(fluidToFullCell_.size(), sumOp<label>());
     const label nIntIfaceTot = returnReduce(ifaceFaces_.size(), sumOp<label>());

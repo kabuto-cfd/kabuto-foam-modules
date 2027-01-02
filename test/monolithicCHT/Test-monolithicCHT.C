@@ -18,6 +18,7 @@ Description
 
 #include "monolithicInterfaceMath.H"
 #include "IOstreams.H"
+#include "monolithicShellMath.H"
 
 using namespace Foam;
 using namespace Foam::monolithicCHT;
@@ -151,6 +152,108 @@ int main()
         shouldMaskKappaJump(100, 10, 10),
         true
     );
+
+    // 6. Radiative interface weight & surface energy conservation
+    {
+        const scalar qr = -500; // hot solid emitting 500 W/m^2 into fluid
+        const scalar wF = radiativeFluidWeight(df, kf, ds, ks, 0);
+        const scalar wS = scalar(1) - wF;
+        checkNear("rad_weight_fluid", wF, Kf/(Kf + Ks));
+        checkNear("rad_weight_sum", wF + wS, scalar(1));
+
+        const scalar TwRad =
+            interfaceWallTemperatureWithQr(Tf, Ts, df, kf, ds, ks, 0, qr);
+        const scalar TwRadS =
+            solidSideWallTemperatureWithQr(Tf, Ts, df, kf, ds, ks, 0, qr);
+        checkNear("rad_Tw_continuous_no_Rc", TwRad, TwRadS);
+        // Energy balance at interface: Kf*(Tw - Tf) + Ks*(Tw - Ts) = qr
+        checkNear
+        (
+            "rad_surface_balance_no_Rc",
+            Kf*(TwRad - Tf) + Ks*(TwRad - Ts),
+            qr,
+            1e-10
+        );
+
+        // With contact resistance Rc: TwS - TwF = qSolid * Rc
+        const scalar TwRadRc =
+            interfaceWallTemperatureWithQr(Tf, Ts, df, kf, ds, ks, Rc, qr);
+        const scalar TwRadRcS =
+            solidSideWallTemperatureWithQr(Tf, Ts, df, kf, ds, ks, Rc, qr);
+        const scalar gSeff = scalar(1)/(ds/ks + Rc);
+        checkNear
+        (
+            "rad_surface_balance_with_Rc",
+            Kf*(TwRadRc - Tf) + gSeff*(TwRadRc - Ts),
+            qr,
+            1e-10
+        );
+        checkNear
+        (
+            "rad_contact_jump_with_Rc",
+            TwRadRcS - TwRadRc,
+            gSeff*(Ts - TwRadRc)*Rc,
+            1e-10
+        );
+    }
+
+    // 7. Thin-shell conduction helpers
+    {
+        const scalar area = 0.01;
+        const scalar dShell = 0.002;
+        const scalar kPar = 200;
+        const scalar kNorm = 0.5;
+        const scalar G1 =
+            shellSideConductance(area, df, kf, dShell, kNorm, 0);
+        const scalar G2 =
+            shellSideConductance(area, ds, ks, dShell, kNorm, 0);
+        const scalar Gseries = G1*G2/(G1 + G2);
+        const scalar Gexact =
+            area/(df/kf + ds/ks + dShell/kNorm);
+        checkNear("shell_through_thickness_series", Gseries, Gexact);
+
+        const scalar hExt = 25;
+        const scalar Gext =
+            shellExteriorConductance(area, hExt, dShell, kNorm);
+        checkNear
+        (
+            "shell_exterior_conductance",
+            Gext,
+            area/(scalar(1)/hExt + scalar(0.5)*dShell/kNorm)
+        );
+        checkNear
+        (
+            "shell_exterior_adiabatic",
+            shellExteriorConductance(area, 0, dShell, kNorm),
+            0
+        );
+
+        const scalar dx = 0.01;
+        const scalar Ly = 0.02;
+        const scalar gA =
+            shellHalfEdgeConductance(dShell, kPar, Ly, scalar(0.5)*dx);
+        const scalar gB =
+            shellHalfEdgeConductance(dShell, kPar, Ly, scalar(0.5)*dx);
+        checkNear
+        (
+            "shell_edge_conductance_uniform",
+            shellEdgeConductance(gA, gB),
+            kPar*dShell*Ly/dx
+        );
+
+        const scalar Twin =
+            shellInnerWallTemperature(310, 350, df, kf, dShell, kNorm, 0);
+        const scalar qCell = (kf/df)*(Twin - 310);
+        const scalar qHalf = (scalar(2)*kNorm/dShell)*(350 - Twin);
+        checkNear("shell_inner_skin_flux_continuity", qCell, qHalf, 1e-10);
+
+        checkNear
+        (
+            "shell_fin_base_temp",
+            analyticalFinTemperature(0, 0.1, 350, 300, 20, kPar, 0.001),
+            350
+        );
+    }
 
     if (nFailed > 0)
     {

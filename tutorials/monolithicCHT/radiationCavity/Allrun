@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+cd "${0%/*}" || exit 1
+
+for kind in fvDOM viewFactor P1; do
+    dir="cases/$kind"
+    python3 makeCase.py "$dir" "$kind"
+    (
+        cd "$dir"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        if [ "$kind" = "viewFactor" ]; then
+            faceAgglomerate -region fluid -dict system/fluid/viewFactorsDict > log.faceAgglomerate 2>&1
+            viewFactorsGen -region fluid > log.viewFactorsGen 2>&1
+        fi
+        foamMultiRun > log.foamMultiRun 2>&1
+    )
+    python3 check.py "$dir" "$kind"
+done
+
+# Parallel 2-core fvDOM (processor-crossing solid-fluid interface)
+dir="cases/fvDOM_par2"
+python3 makeCase.py "$dir" fvDOM_par2
+(
+    cd "$dir"
+    blockMesh > log.blockMesh 2>&1
+    prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+    decomposePar -force > log.decomposePar.region0 2>&1
+    prepMonolithicCHT -decomposeMap > log.prepDecomposeMap 2>&1
+    cp system/decomposeParDict system/decomposeParDict.region0
+    cp system/fluid/decomposeParDict system/decomposeParDict
+    decomposePar -region fluid > log.decomposePar.fluid 2>&1
+    mv system/decomposeParDict.region0 system/decomposeParDict
+    mpirun --oversubscribe -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1
+    reconstructPar -latestTime > log.reconstructPar 2>&1
+    reconstructPar -region fluid -latestTime > log.reconstructPar.fluid 2>&1
+)
+python3 check.py "$dir" fvDOM_par2

@@ -55,20 +55,26 @@ def main():
                 own.setdefault(f.name, []).append(f)
         info = f"kabuto_cfd_runtime-{version}.dist-info/"
         foreign = sorted(n for n in names if not n.startswith(("kabuto_runtime/", info)))
+        addon_lib_re = re.compile(r"lib(?:kabuto\w+|monolithic\w+Solver|diffusionExchangeSolver)\.so")
+        addon_bins = {"prepMonolithicCHT"}
         for n in sorted(names):
             data = z.read(n)
             if data[:4] != b"\x7fELF" and not re.search(r"\.(so|a)(\.|$)", n):
                 continue
             last = n.rsplit("/", 1)[1]
-            if n.startswith(root + "lib/") and re.fullmatch(r"libkabuto\w+\.so", last):
+            if n.startswith(root + "lib/") and addon_lib_re.fullmatch(last):
+                continue
+            if n.startswith(root + "bin/") and last in addon_bins:
                 continue
             if not (n.startswith(root) and any(f.read_bytes() == data for f in own.get(last, []))):
                 foreign.append(n)
         ask(not foreign, "every program and library is OpenFOAM-14's or Scotch's own file, or an add-on" + (f", but {', '.join(foreign)}" if foreign else ""))
         if "--final" in sys.argv[5:]:
             ask("draft" not in meta and "Not on PyPI yet" not in meta, "the page does not call itself a draft, or not on PyPI yet")
-        addons = sorted(n.rsplit("/", 1)[1] for n in names if re.search(r"/libkabuto\w+\.so$", n))
-        ask(len(addons) == 5, f"the add-on libraries: {', '.join(addons)}")
+        addons = sorted(n.rsplit("/", 1)[1] for n in names if n.startswith(root + "lib/") and addon_lib_re.fullmatch(n.rsplit("/", 1)[1]))
+        ask(len(addons) == 8, f"the add-on libraries: {', '.join(addons)}")
+        found_bins = sorted(n.rsplit("/", 1)[1] for n in names if n.startswith(root + "bin/") and n.rsplit("/", 1)[1] in addon_bins)
+        ask(set(found_bins) == addon_bins, f"the add-on programs: {', '.join(found_bins)}")
     if wrong:
         sys.exit(f"{len(wrong)} wrong: nothing may be uploaded")
 
