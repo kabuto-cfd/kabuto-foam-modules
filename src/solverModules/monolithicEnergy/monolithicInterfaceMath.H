@@ -73,10 +73,28 @@ inline symmTensor rotatedKappaTensor
     const scalar magE3 = mag(e3In);
     const vector e3 = (magE3 > vSmall) ? (e3In/magE3) : vector(0, 0, 1);
     vector e1Raw = e1In - (e1In & e3)*e3;
-    const scalar magE1 = mag(e1Raw);
-    const vector e1 = (magE1 > vSmall) ? (e1Raw/magE1) : vector(1, 0, 0);
+    scalar magE1 = mag(e1Raw);
+    if (magE1 <= vSmall)
+    {
+        const vector fb =
+            (mag(e3.x()) < scalar(0.9)) ? vector(1, 0, 0) : vector(0, 1, 0);
+        e1Raw = fb - (fb & e3)*e3;
+        magE1 = mag(e1Raw);
+    }
+    const vector e1 = e1Raw/max(magE1, vSmall);
     const vector e2 = e3 ^ e1;
     return kLocal.x()*sqr(e1) + kLocal.y()*sqr(e2) + kLocal.z()*sqr(e3);
+}
+
+
+//- True when a symmetric conductivity tensor is strictly positive definite
+//  (Sylvester's criterion: all leading principal minors > 0).
+inline bool isPositiveDefiniteTensor(const symmTensor& K)
+{
+    const scalar m1 = K.xx();
+    const scalar m2 = K.xx()*K.yy() - sqr(K.xy());
+    const scalar m3 = det(K);
+    return (m1 > vSmall) && (m2 > vSmall) && (m3 > vSmall);
 }
 
 
@@ -91,7 +109,8 @@ inline scalar meanConductivity(const symmTensor& K)
 //  unequal diagonal entries.
 inline bool isAnisotropicTensor(const symmTensor& K)
 {
-    const scalar scale = max(max(mag(K.xx()), mag(K.yy())), scalar(1));
+    const scalar scale =
+        max(max(mag(K.xx()), max(mag(K.yy()), mag(K.zz()))), scalar(1));
     const scalar tol = scalar(1e-12)*scale;
     return
         mag(K.xx() - K.yy()) > tol
@@ -165,7 +184,9 @@ inline vector anisoTangentialVector
 
 //- Distance-weighted harmonic mean of thermal conductivities [W/(m K)].
 //  w is the OpenFOAM face interpolation weight (distance from neighbour to
-//  face divided by total distance), so (1 - w) weights the owner resistance.
+//  face divided by total distance), so (1 - w) weights the owner resistance
+//  1/kOwn and w weights the neighbour resistance 1/kNei:
+//      1/k_f = (1 - w)/kOwn + w/kNei = ((1 - w)*kNei + w*kOwn)/(kOwn*kNei).
 inline scalar harmonicConductivity
 (
     const scalar w,
@@ -174,9 +195,10 @@ inline scalar harmonicConductivity
     const scalar kFloor = 1e-30
 )
 {
+    const scalar wc = min(max(w, scalar(0)), scalar(1));
     const scalar ko = max(kOwn, kFloor);
     const scalar kn = max(kNei, kFloor);
-    const scalar denom = (scalar(1) - w)*ko + w*kn;
+    const scalar denom = (scalar(1) - wc)*kn + wc*ko;
     return (ko*kn)/max(denom, kFloor);
 }
 

@@ -235,6 +235,7 @@ class monolithicEnergy
         struct ZoneTempProperty
         {
             label zoneID;
+            bool isDefault;
             symmTensor kappaBase;
             autoPtr<Function1<scalar>> kappaFunc;
             bool kappaIsMultiplier;
@@ -284,6 +285,7 @@ class monolithicEnergy
             scalarField qCondIface;
             scalarField qCondProcIface;
             List<scalarField> qCondExtraPatch;
+            scalar lastTotalQCond;
         };
 
         //- Wall subcooled nucleate boiling model state (Level 2B, Rohsenow)
@@ -323,6 +325,7 @@ class monolithicEnergy
             autoPtr<radiationModel> radiationPtr;
             bool radiationChecked;
             bool radiationActive;
+            bool qrIfaceInitialised;
             scalarField qrIface;
         };
 
@@ -388,6 +391,8 @@ class monolithicEnergy
         labelList cellFluidRegion_;
         symmTensorField kappaSolid_;
         scalarField rhoCSolid_;
+        boolList hasCustomKappa_;
+        boolList hasCustomCv_;
         labelList solidZoneTag_;
         wordList solidZoneNames_;
         bool hasAnisoSolid_;
@@ -397,6 +402,11 @@ class monolithicEnergy
         PtrList<ZoneTempProperty> tempProps_;
         PtrList<ZonePcm> pcmZones_;
         autoPtr<volScalarField> alphaLPtr_;
+        scalarField alphaPrevStep_;
+        scalarField alphaOldOld_;
+        scalar pcmDeltaTOld_;
+        bool pcmHasOldOld_;
+        label pcmCurTimeIndex_;
         label pcmMaxIter_;
         scalar pcmTol_;
         CondensationModel condensation_;
@@ -423,14 +433,18 @@ class monolithicEnergy
             const word& zName
         );
 
-        //- Look up zone tag (-1 for fluid, -2 if unknown)
+        //- Look up zone tag (-(ri+1) for fluid ri, -1000000 if unknown)
         label findZoneTag(const word& zName) const;
 
         //- Look up contact resistance for a pair of zone tags
         scalar lookupPairRc(const label tagA, const label tagB) const;
 
         //- Read global labelIOList from constant/ during parallel runs
-        static labelList readGlobalLabelList(const fileName& filePath);
+        labelList readGlobalLabelList
+        (
+            const word& name,
+            const word& regionName
+        ) const;
 
         //- Build fluid <-> region0 addressing and precompute interface records
         void initAddressing();
@@ -444,6 +458,10 @@ class monolithicEnergy
         //- Evaluate temperature-dependent kappa(T) and Cv(T) into solid fields
         void updateSolidProperties();
 
+        //- Refresh cached normal/tangential solid kappa on interface/contact
+        //  faces (called after T-dependent or PCM property changes)
+        void refreshInterfaceSolidKappa();
+
         //- Evaluate time- and temperature-dependent heat sources into qVol_
         void updateHeatSources();
 
@@ -451,7 +469,14 @@ class monolithicEnergy
         void updateCoefficients();
 
         //- Assemble Voller-Swaminathan PCM latent sources and phase properties
-        void assemblePcmSources(const scalarField& alphaOld);
+        void assemblePcmSources
+        (
+            const scalarField& alphaOld,
+            const scalarField& alphaOldOld,
+            const scalar c0,
+            const scalar c1,
+            const scalar c2
+        );
 
         //- Update PCM liquid fraction alphaL from solved T and return max diff
         scalar updatePcmLiquidFraction();
@@ -462,6 +487,9 @@ class monolithicEnergy
         //- Solve water-vapour transport and couple wall condensation latent
         //  heat flux into condSu_ / condSp_
         void updateCondensation();
+
+        //- Refresh Tdew and RH diagnostics using current fluid temperature
+        void updateCondensationDiagnostics();
 
         //- Evaluate Rohsenow wall nucleate boiling conductance and update
         //  interface kappaFace_

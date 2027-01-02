@@ -54,16 +54,16 @@ Foam::label Foam::solvers::monolithicEnergy::findZoneTag
     const word& zName
 ) const
 {
-    if (zName == "fluid")
-    {
-        return -1;
-    }
     forAll(fluidRegionNames_, ri)
     {
         if (fluidRegionNames_[ri] == zName)
         {
-            return -1;
+            return -(ri + 1);
         }
+    }
+    if (zName == "fluid" && fluidRegionNames_.size() == 1)
+    {
+        return -1;
     }
     forAll(solidZoneNames_, i)
     {
@@ -72,7 +72,7 @@ Foam::label Foam::solvers::monolithicEnergy::findZoneTag
             return i;
         }
     }
-    return -2;
+    return -1000000;
 }
 
 
@@ -101,53 +101,38 @@ Foam::scalar Foam::solvers::monolithicEnergy::lookupPairRc
 
 Foam::labelList Foam::solvers::monolithicEnergy::readGlobalLabelList
 (
-    const fileName& filePath
-)
+    const word& name,
+    const word& regionName
+) const
 {
-    IFstream is(filePath);
-    if (!is.good())
+    const fileName path
+    (
+        runTime.rootPath()/runTime.globalCaseName()/runTime.constant()
+       /regionName/polyMesh::meshSubDir/name
+    );
+    autoPtr<ISstream> isPtr(fileHandler().NewIFstream(path));
+    if (!isPtr.valid() || !isPtr->good())
     {
         FatalErrorInFunction
-            << "Cannot open global addressing file: " << filePath
+            << "Cannot open global addressing file: " << path
             << exit(FatalError);
     }
-    token tok(is);
-    if (tok.isWord() && tok.wordToken() == "FoamFile")
+    IOobject io
+    (
+        name,
+        runTime.constant(),
+        mesh,
+        IOobject::MUST_READ,
+        IOobject::NO_WRITE,
+        false
+    );
+    if (!io.readHeader(isPtr()))
     {
-        token brace(is);
-        if
-        (
-            !brace.isPunctuation()
-         || brace.pToken() != token::BEGIN_BLOCK
-        )
-        {
-            FatalIOErrorInFunction(is)
-                << "Expected '{' after FoamFile in " << filePath
-                << exit(FatalIOError);
-        }
-        label depth = 1;
-        while (depth > 0 && is.good())
-        {
-            token t(is);
-            if (t.isPunctuation())
-            {
-                if (t.pToken() == token::BEGIN_BLOCK)
-                {
-                    depth++;
-                }
-                else if (t.pToken() == token::END_BLOCK)
-                {
-                    depth--;
-                }
-            }
-        }
+        FatalIOErrorInFunction(isPtr())
+            << "Failed to read FoamFile header in " << path
+            << exit(FatalIOError);
     }
-    else
-    {
-        is.putBack(tok);
-    }
-
-    labelList vals(is);
+    labelList vals(isPtr());
     return vals;
 }
 
@@ -296,18 +281,13 @@ void Foam::solvers::monolithicEnergy::initAddressing()
         }
         else
         {
-            const fileName globalMeshDir
-            (
-                runTime.rootPath()/runTime.globalCaseName()/runTime.constant()
-               /fv.name/polyMesh::meshSubDir
-            );
             const labelList globalCellRegAddr
             (
-                readGlobalLabelList(globalMeshDir/"cellRegionAddressing")
+                readGlobalLabelList("cellRegionAddressing", fv.name)
             );
             const labelList globalFaceRegAddr
             (
-                readGlobalLabelList(globalMeshDir/"faceRegionAddressing")
+                readGlobalLabelList("faceRegionAddressing", fv.name)
             );
 
             const labelIOList fluidCellProcAddr
@@ -341,6 +321,13 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             forAll(fluidCellProcAddr, fc)
             {
                 const label gFluidC = fluidCellProcAddr[fc];
+                if (gFluidC < 0 || gFluidC >= globalCellRegAddr.size())
+                {
+                    FatalErrorInFunction
+                        << "Out-of-range cellProcAddressing[" << fc << "]="
+                        << gFluidC << " for region '" << fv.name << "'."
+                        << exit(FatalError);
+                }
                 const label gFullC = globalCellRegAddr[gFluidC];
                 const Map<label>::const_iterator it =
                     globalToLocalFullCell.find(gFullC);
@@ -362,6 +349,13 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             {
                 const label fProcCode = fluidFaceProcAddr[ff];
                 const label gFluidF = mag(fProcCode) - 1;
+                if (gFluidF < 0 || gFluidF >= globalFaceRegAddr.size())
+                {
+                    FatalErrorInFunction
+                        << "Out-of-range faceProcAddressing[" << ff << "]="
+                        << fProcCode << " for region '" << fv.name << "'."
+                        << exit(FatalError);
+                }
                 const bool fProcFlip = (fProcCode < 0);
 
                 const label gRegCode = globalFaceRegAddr[gFluidF];
@@ -406,6 +400,7 @@ void Foam::solvers::monolithicEnergy::initAddressing()
                     << " -> full cell " << fullC << exit(FatalError);
             }
             cellFluidRegion_[fullC] = ri;
+            solidZoneTag_[fullC] = -(ri + 1);
         }
 
         fv.interfacePatchID =
@@ -500,7 +495,7 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             const scalar rcVal(entry.lookup<scalar>("Rc"));
             const label tagA = findZoneTag(zA);
             const label tagB = findZoneTag(zB);
-            if (tagA == -2 || tagB == -2)
+            if (tagA == -1000000 || tagB == -1000000)
             {
                 FatalIOErrorInFunction(entry)
                     << "Unknown zone in zonePairContactResistance '"
@@ -587,6 +582,18 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             if (interfaceNonOrthoMask_)
             {
                 nonOrthoMask_[fi] = true;
+            }
+        }
+        else if (!isSolid_[o] && !isSolid_[n])
+        {
+            if (cellFluidRegion_[o] != cellFluidRegion_[n])
+            {
+                FatalErrorInFunction
+                    << "Direct interface face " << fi
+                    << " between distinct fluid regions ("
+                    << cellFluidRegion_[o] << " and " << cellFluidRegion_[n]
+                    << ") is not supported; separate fluid regions by a "
+                    << "solid wall or baffle." << exit(FatalError);
             }
         }
         else if (isSolid_[o] && isSolid_[n])
@@ -709,6 +716,14 @@ void Foam::solvers::monolithicEnergy::initAddressing()
                     rec.ownerIsFluid = ownerIsFluid;
                     rec.fluidLocalFacei =
                         ownerIsFluid ? fv.fullToFluidIface[fullF] : -1;
+                    if (ownerIsFluid && rec.fluidLocalFacei < 0)
+                    {
+                        FatalErrorInFunction
+                            << "Processor-crossing solid-fluid face " << fullF
+                            << " not found in patch '" << fv.interfacePatchName
+                            << "' of region '" << fv.name << "'."
+                            << exit(FatalError);
+                    }
 
                     const scalar dOwn =
                         max(mag((pCf[lf] - C[o]) & nf), scalar(1e-12));

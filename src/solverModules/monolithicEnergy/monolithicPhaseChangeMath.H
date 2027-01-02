@@ -89,10 +89,39 @@ inline scalar pcmSlope
 }
 
 
-//- Voller-Swaminathan linearized latent heat RHS terms (Su + Sp*T) for TEqn:
-//    LHS: rhoC*dT/dt - div(K gradT) == qVol + pcmSu + fvm::Sp(pcmSp, T)
-//  so at convergence:
-//    pcmSu + pcmSp*T = -(rho*L/dt)*(alphaCur - alphaOld)
+//- Voller-Swaminathan linearized latent heat RHS terms (Su + Sp*T) for TEqn
+//  with general 1st/2nd-order time coefficients (c0, c1, c2):
+//      Euler:    c0 = 1, c1 = 1, c2 = 0
+//      BDF2:     r = dt/dtOld, c0 = (1+2r)/(1+r), c1 = 1+r, c2 = -r*r/(1+r)
+//  At convergence:
+//      pcmSu + pcmSp*T = -(rho*L/dt)*(c0*alphaCur - c1*alphaOld - c2*alphaOO)
+inline void pcmLinearizedSourceBdf2
+(
+    const scalar rho,
+    const scalar L,
+    const scalar dt,
+    const scalar c0,
+    const scalar c1,
+    const scalar c2,
+    const scalar alphaOld,
+    const scalar alphaOldOld,
+    const scalar alphaCur,
+    const scalar Tcur,
+    const scalar Tsolidus,
+    const scalar Tliquidus,
+    scalar& Su,
+    scalar& Sp
+)
+{
+    const scalar rhoLdt = rho*L/max(dt, scalar(1e-30));
+    const scalar s = pcmSlope(Tcur, alphaCur, Tsolidus, Tliquidus);
+    const scalar Tf = pcmInverseTemp(alphaCur, Tsolidus, Tliquidus);
+    Sp = -rhoLdt*c0*s;
+    Su = -rhoLdt*(c0*alphaCur - c1*alphaOld - c2*alphaOldOld - c0*s*Tf);
+}
+
+
+//- Voller-Swaminathan linearized latent heat RHS terms (Euler overload)
 inline void pcmLinearizedSource
 (
     const scalar rho,
@@ -107,11 +136,23 @@ inline void pcmLinearizedSource
     scalar& Sp
 )
 {
-    const scalar rhoLdt = rho*L/max(dt, scalar(1e-30));
-    const scalar s = pcmSlope(Tcur, alphaCur, Tsolidus, Tliquidus);
-    const scalar Tf = pcmInverseTemp(alphaCur, Tsolidus, Tliquidus);
-    Sp = -rhoLdt*s;
-    Su = -rhoLdt*(alphaCur - alphaOld - s*Tf);
+    pcmLinearizedSourceBdf2
+    (
+        rho,
+        L,
+        dt,
+        scalar(1),
+        scalar(1),
+        scalar(0),
+        alphaOld,
+        alphaOld,
+        alphaCur,
+        Tcur,
+        Tsolidus,
+        Tliquidus,
+        Su,
+        Sp
+    );
 }
 
 
@@ -155,12 +196,16 @@ inline scalar waterSatPressure(const scalar T)
 }
 
 
-//- Analytical derivative d(pSat)/dT [Pa/K]
+//- Analytical derivative d(pSat)/dT [Pa/K] (0 outside clamped Magnus range)
 inline scalar waterSatPressureDeriv(const scalar T)
 {
-    const scalar Tc = min(max(T - scalar(273.15), scalar(-50)), scalar(100));
+    const scalar rawTc = T - scalar(273.15);
+    if (rawTc <= scalar(-50) || rawTc >= scalar(100))
+    {
+        return scalar(0);
+    }
     const scalar pSat = waterSatPressure(T);
-    const scalar denom = Tc + scalar(243.04);
+    const scalar denom = rawTc + scalar(243.04);
     return pSat*scalar(17.625)*scalar(243.04)/(denom*denom);
 }
 

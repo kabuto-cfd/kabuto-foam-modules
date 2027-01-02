@@ -15,9 +15,12 @@ KF = MU * CP / PR  # 0.025478873...
 def read_iofield(path: Path) -> list[float]:
     text = path.read_text()
     m = re.search(r"(\d+)\s*\(\s*([^)]+)\)", text, re.S)
-    if not m:
-        raise RuntimeError(f"Could not parse scalar list in {path}")
-    return [float(tok) for tok in m.group(2).split()]
+    if m:
+        return [float(tok) for tok in m.group(2).split()]
+    mu = re.search(r"(\d+)\s*\{\s*([^\s}]+)\s*\}", text)
+    if mu:
+        return [float(mu.group(2))] * int(mu.group(1))
+    raise RuntimeError(f"Could not parse scalar list in {path}")
 
 
 def parse_last_shell_line(log_path: Path, name: str) -> dict[str, float]:

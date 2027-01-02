@@ -1,14 +1,16 @@
 #!/bin/sh
-# 1-D composite slab (solid + stagnant air) against the exact analytical
-# series-resistance solution for Al (kappa = 200 W/(m K)) and Cu (400 W/(m K)).
-# Checks both wall heat flux and solid-fluid interface temperature.
+# 1-D composite slab verification against exact analytical series-resistance
+# solutions:
+#   - Al (200), Cu (400), Aniso PCB + Rc (single solid + stagnant air)
+#   - Audit 4: two solids (k=200 & k=1, 5 mm each) with unequal cell counts
+#     4/20, 2/40, 20/4 in BOTH serial and 2-core parallel (err < 0.01%).
 cd "${0%/*}" || exit 1
 
 rm -rf cases results.txt
 mkdir -p cases
 status=0
 
-for kind in Al_200 Cu_400 Aniso_PCB_Rc
+for kind in Al_200 Cu_400 Aniso_PCB_Rc TwoSolid_4_20 TwoSolid_2_40 TwoSolid_20_4
 do
     d="cases/$kind"
     python3 makeCase.py "$d" "$kind"
@@ -30,8 +32,36 @@ do
         echo "Allrun: monolithicEnergy was not selected in $kind" 1>&2
         status=1
     }
-    python3 check.py "$d" "$kind" >> results.txt || {
+    python3 check.py "$d" "$kind" "$kind" >> results.txt || {
         echo "Allrun: $kind failed analytical check" 1>&2
+        status=1
+    }
+    tail -n 1 results.txt
+done
+
+for kind in TwoSolid_4_20 TwoSolid_2_40 TwoSolid_20_4
+do
+    d="cases/${kind}_par2"
+    python3 makeCase.py "$d" "$kind"
+    (
+        cd "$d" \
+        && blockMesh > log.blockMesh 2>&1 \
+        && prepMonolithicCHT > log.prepMonolithicCHT 2>&1 \
+        && decomposePar -force > log.decomposePar 2>&1 \
+        && prepMonolithicCHT -decomposeMap > log.prepMonolithicCHT.map 2>&1 \
+        && cp system/decomposeParDict system/decomposeParDict.region0 \
+        && cp system/fluid/decomposeParDict system/decomposeParDict \
+        && { decomposePar -region fluid > log.decomposePar.fluid 2>&1; rc=$?; mv system/decomposeParDict.region0 system/decomposeParDict; [ "$rc" -eq 0 ]; } \
+        && mpirun --oversubscribe -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1 \
+        && reconstructPar -latestTime > log.reconstructPar 2>&1 \
+        && reconstructPar -region fluid -latestTime > log.reconstructPar.fluid 2>&1
+    ) || {
+        echo "Allrun: ${kind}_par2 did not run (see $d/log.foamMultiRun)" 1>&2
+        status=1
+        continue
+    }
+    python3 check.py "$d" "$kind" "${kind}_par2" >> results.txt || {
+        echo "Allrun: ${kind}_par2 failed analytical check" 1>&2
         status=1
     }
     tail -n 1 results.txt

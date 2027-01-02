@@ -123,22 +123,20 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
     forAll(fluidViews_, ri)
     {
         FluidRegionView& fv = fluidViews_[ri];
-        if
-        (
-            fv.radiationActive
-         && fv.interfacePatchID != -1
-         && fv.qrIface.empty()
-        )
+        if (fv.radiationActive && !fv.qrIfaceInitialised)
         {
             needSync = true;
             break;
         }
     }
+    reduce(needSync, orOp<bool>());
     if (needSync)
     {
         syncFluidThermo();
     }
 
+    const bool doRadLin =
+        (radLinearizationEmissivity_ > 0) && mesh.schemes().steady();
     List<tmp<scalarField>> neiTByPatch(mesh.boundary().size());
 
     forAll(fluidViews_, ri)
@@ -150,13 +148,8 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
         }
 
         const fvMesh& fluidMesh = runTime.lookupObject<fvMesh>(fv.name);
-
-        if (fv.interfacePatchID != -1 && fv.qrIface.empty())
-        {
-            const polyPatch& ifacePatch =
-                fluidMesh.poly().boundary()[fv.interfacePatchID];
-            fv.qrIface.setSize(ifacePatch.size(), 0);
-        }
+        const bool firstPass = !fv.qrIfaceInitialised;
+        fv.qrIfaceInitialised = true;
 
         radiationModel& radModel =
             fv.radiationPtr.valid()
@@ -188,7 +181,13 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
             }
         }
 
-        if (!fluidMesh.foundObject<volScalarField>(qrName_))
+        const bool hasQrField =
+            returnReduce
+            (
+                fluidMesh.foundObject<volScalarField>(qrName_),
+                orOp<bool>()
+            );
+        if (!hasQrField || !fluidMesh.foundObject<volScalarField>(qrName_))
         {
             continue;
         }
@@ -224,97 +223,103 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
             }
         }
 
-        if (fv.interfacePatchID == -1)
+        const bool hasLocalIface = (fv.interfacePatchID != -1);
+        tmp<scalarField> tIfaceKappa;
+        if (hasLocalIface)
         {
-            continue;
-        }
-
-        // 3. Relaxed interfacial radiative heat flux qr on interface patch
-        const scalarField& fQrIface =
-            fQr.boundaryField()[fv.interfacePatchID];
-        if (fv.qrIface.size() != fQrIface.size())
-        {
-            fv.qrIface = fQrIface;
-        }
-        else
-        {
-            forAll(fv.qrIface, lf)
+            // 3. Relaxed interfacial radiative heat flux qr on interface patch
+            const scalarField& fQrIface =
+                fQr.boundaryField()[fv.interfacePatchID];
+            if (firstPass || fv.qrIface.size() != fQrIface.size())
             {
-                fv.qrIface[lf] =
-                    qrRelax_*fQrIface[lf]
-                  + (scalar(1) - qrRelax_)*fv.qrIface[lf];
+                fv.qrIface = fQrIface;
             }
-        }
-
-        // 4. Inject interfacial qr into TEqn using exact harmonic weights
-        const thermophysicalTransportModel& fTTM =
-            fluidMesh.lookupType<thermophysicalTransportModel>();
-        const tmp<scalarField> tIfaceKappa =
-            fTTM.kappaEff(fv.interfacePatchID);
-        const scalarField& ifaceKappaF = tIfaceKappa();
-
-        forAll(fv.ifaceFaces, idx)
-        {
-            const InterfaceFace& rec = fv.ifaceFaces[idx];
-            const scalar qrf = fv.qrIface[rec.fluidLocalFacei];
-            const scalar kfW = ifaceKappaF[rec.fluidLocalFacei];
-            const scalar wF =
-                monolithicCHT::radiativeFluidWeight
-                (
-                    rec.deltaF,
-                    kfW,
-                    rec.deltaS,
-                    rec.kappaSNormal,
-                    rec.Rc
-                );
-            const scalar wS = scalar(1) - wF;
-            const scalar Af = magSf[rec.fullFacei];
-            const scalar Qrf = qrf*Af;
-
-            suCells[rec.fluidCelli] += (wF*Qrf)/V[rec.fluidCelli];
-            suCells[rec.solidCelli] += (wS*Qrf)/V[rec.solidCelli];
-
-            if (radLinearizationEmissivity_ > 0)
+            else
             {
-                const scalar Tw =
-                    max
+                forAll(fv.qrIface, lf)
+                {
+                    fv.qrIface[lf] =
+                        qrRelax_*fQrIface[lf]
+                      + (scalar(1) - qrRelax_)*fv.qrIface[lf];
+                }
+            }
+
+            // 4. Inject interfacial qr into TEqn using exact harmonic weights
+            const thermophysicalTransportModel& fTTM =
+                fluidMesh.lookupType<thermophysicalTransportModel>();
+            tIfaceKappa = fTTM.kappaEff(fv.interfacePatchID);
+            const scalarField& ifaceKappaF = tIfaceKappa();
+
+            forAll(fv.ifaceFaces, idx)
+            {
+                const InterfaceFace& rec = fv.ifaceFaces[idx];
+                const scalar qrf = fv.qrIface[rec.fluidLocalFacei];
+                const scalar kfW = ifaceKappaF[rec.fluidLocalFacei];
+                const scalar wF =
+                    monolithicCHT::radiativeFluidWeight
                     (
-                        monolithicCHT::interfaceWallTemperatureWithQr
-                        (
-                            Tfull[rec.fluidCelli],
-                            Tfull[rec.solidCelli],
-                            rec.deltaF,
-                            kfW,
-                            rec.deltaS,
-                            rec.kappaSNormal,
-                            rec.Rc,
-                            qrf
-                        ),
-                        scalar(1)
+                        rec.deltaF,
+                        kfW,
+                        rec.deltaS,
+                        rec.kappaSNormal,
+                        rec.Rc
                     );
-                const scalar hRadA =
-                    scalar(4)*radLinearizationEmissivity_*sigmaSB
-                   *Tw*Tw*Tw*Af;
-                const scalar dF = (wF*hRadA)/V[rec.fluidCelli];
-                const scalar dS = (wS*hRadA)/V[rec.solidCelli];
-                spCells[rec.fluidCelli] -= dF;
-                suCells[rec.fluidCelli] += dF*Tfull[rec.fluidCelli];
-                spCells[rec.solidCelli] -= dS;
-                suCells[rec.solidCelli] += dS*Tfull[rec.solidCelli];
+                const scalar wS = scalar(1) - wF;
+                const scalar Af = magSf[rec.fullFacei];
+                const scalar Qrf = qrf*Af;
+
+                suCells[rec.fluidCelli] += (wF*Qrf)/V[rec.fluidCelli];
+                suCells[rec.solidCelli] += (wS*Qrf)/V[rec.solidCelli];
+
+                if (doRadLin)
+                {
+                    const scalar Tw =
+                        max
+                        (
+                            monolithicCHT::interfaceWallTemperatureWithQr
+                            (
+                                Tfull[rec.fluidCelli],
+                                Tfull[rec.solidCelli],
+                                rec.deltaF,
+                                kfW,
+                                rec.deltaS,
+                                rec.kappaSNormal,
+                                rec.Rc,
+                                qrf
+                            ),
+                            scalar(1)
+                        );
+                    const scalar hRadA =
+                        scalar(4)*radLinearizationEmissivity_*sigmaSB
+                       *Tw*Tw*Tw*Af;
+                    const scalar dF = (wF*hRadA)/V[rec.fluidCelli];
+                    const scalar dS = (wS*hRadA)/V[rec.solidCelli];
+                    spCells[rec.fluidCelli] -= dF;
+                    suCells[rec.fluidCelli] += dF*Tfull[rec.fluidCelli];
+                    spCells[rec.solidCelli] -= dS;
+                    suCells[rec.solidCelli] += dS*Tfull[rec.solidCelli];
+                }
             }
         }
 
-        if (Pstream::parRun() && !fv.procIfaceFaces.empty())
+        const bool anyProcIface =
+            Pstream::parRun()
+         && returnReduce(!fv.procIfaceFaces.empty(), orOp<bool>());
+        if (anyProcIface)
         {
             scalarField bndKappaFw(mesh.nFaces() - mesh.nInternalFaces(), 0);
             scalarField bndQr(mesh.nFaces() - mesh.nInternalFaces(), 0);
-            forAll(fv.procIfaceFaces, idx)
+            if (hasLocalIface)
             {
-                const ProcInterfaceFace& rec = fv.procIfaceFaces[idx];
-                if (rec.ownerIsFluid)
+                const scalarField& ifaceKappaF = tIfaceKappa();
+                forAll(fv.procIfaceFaces, idx)
                 {
-                    bndKappaFw[rec.bfi] = ifaceKappaF[rec.fluidLocalFacei];
-                    bndQr[rec.bfi] = fv.qrIface[rec.fluidLocalFacei];
+                    const ProcInterfaceFace& rec = fv.procIfaceFaces[idx];
+                    if (rec.ownerIsFluid)
+                    {
+                        bndKappaFw[rec.bfi] = ifaceKappaF[rec.fluidLocalFacei];
+                        bndQr[rec.bfi] = fv.qrIface[rec.fluidLocalFacei];
+                    }
                 }
             }
             syncTools::swapBoundaryFaceList(mesh, bndKappaFw);
@@ -324,12 +329,12 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
             {
                 const ProcInterfaceFace& rec = fv.procIfaceFaces[idx];
                 const scalar qrf =
-                    rec.ownerIsFluid
+                    (rec.ownerIsFluid && hasLocalIface)
                   ? fv.qrIface[rec.fluidLocalFacei]
                   : bndQr[rec.bfi];
                 const scalar kfW =
-                    rec.ownerIsFluid
-                  ? ifaceKappaF[rec.fluidLocalFacei]
+                    (rec.ownerIsFluid && hasLocalIface)
+                  ? tIfaceKappa()[rec.fluidLocalFacei]
                   : bndKappaFw[rec.bfi];
                 const scalar wF =
                     monolithicCHT::radiativeFluidWeight
@@ -347,7 +352,7 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
 
                 suCells[rec.ownerCelli] += (wOwn*Qrf)/V[rec.ownerCelli];
 
-                if (radLinearizationEmissivity_ > 0)
+                if (doRadLin)
                 {
                     if (!neiTByPatch[rec.patchi].valid())
                     {

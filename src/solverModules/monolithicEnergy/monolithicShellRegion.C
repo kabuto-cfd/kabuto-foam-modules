@@ -105,6 +105,12 @@ Foam::solvers::monolithicShellRegion::parseLayer
             << "Shell '" << name_ << "' layer '" << layer->name
             << "' requires Rc >= 0." << exit(FatalIOError);
     }
+    if (layer->rho <= 0 || layer->Cv < 0)
+    {
+        FatalIOErrorInFunction(lDict)
+            << "Shell '" << name_ << "' layer '" << layer->name
+            << "' requires rho > 0 and Cv >= 0." << exit(FatalIOError);
+    }
 
     if (lDict.found("Q"))
     {
@@ -271,6 +277,7 @@ void Foam::solvers::monolithicShellRegion::buildFaces()
     const labelUList& nei = mesh_.neighbour();
 
     DynamicList<label> faces;
+    DynamicList<bool> flipped;
     DynamicList<bool> procOwned;
     DynamicList<label> procPi;
     DynamicList<label> procLf;
@@ -279,6 +286,7 @@ void Foam::solvers::monolithicShellRegion::buildFaces()
     DynamicList<scalar> dOwn;
     DynamicList<scalar> dNei;
     DynamicList<RemoteCoupledSide> remote;
+    bool localHasProcBaffle = false;
 
     if (isPatch_)
     {
@@ -297,6 +305,7 @@ void Foam::solvers::monolithicShellRegion::buildFaces()
                 max(mag((pCf[lf] - C[fc[lf]]) & nf), scalar(1e-12));
 
             faces.append(fi);
+            flipped.append(false);
             procOwned.append(false);
             procPi.append(-1);
             procLf.append(-1);
@@ -308,10 +317,13 @@ void Foam::solvers::monolithicShellRegion::buildFaces()
     }
     else if (faceZoneID_ != -1)
     {
-        const labelList& zFaces = mesh_.faceZones()[faceZoneID_];
+        const faceZone& fz = mesh_.faceZones()[faceZoneID_];
+        const labelList& zFaces = fz;
+        const boolList& zFlip = fz.flipMap();
         forAll(zFaces, i)
         {
             const label fi = zFaces[i];
+            const bool isFlip = (i < zFlip.size()) ? zFlip[i] : false;
             if (fi < mesh_.nInternalFaces())
             {
                 const vector nf = SfInt[fi]/max(magSfInt[fi], vSmall);
@@ -321,6 +333,7 @@ void Foam::solvers::monolithicShellRegion::buildFaces()
                     max(mag((C[nei[fi]] - CfInt[fi]) & nf), scalar(1e-12));
 
                 faces.append(fi);
+                flipped.append(isFlip);
                 procOwned.append(false);
                 procPi.append(-1);
                 procLf.append(-1);
@@ -348,9 +361,11 @@ void Foam::solvers::monolithicShellRegion::buildFaces()
                 const scalar dO =
                     max(mag((cf - C[c]) & nf), scalar(1e-12));
 
+                localHasProcBaffle = true;
                 if (ppp.myProcNo() < ppp.neighbProcNo())
                 {
                     faces.append(fi);
+                    flipped.append(isFlip);
                     procOwned.append(true);
                     procPi.append(pi);
                     procLf.append(lf);
@@ -368,6 +383,7 @@ void Foam::solvers::monolithicShellRegion::buildFaces()
                     rec.ownerCelli = c;
                     rec.area = a;
                     rec.deltaOwn = dO;
+                    rec.flipped = isFlip;
                     remote.append(rec);
                 }
             }
@@ -375,6 +391,7 @@ void Foam::solvers::monolithicShellRegion::buildFaces()
     }
 
     meshFaces_.transfer(faces);
+    faceFlipped_.transfer(flipped);
     isProcOwned_.transfer(procOwned);
     procPatchID_.transfer(procPi);
     procLocalFace_.transfer(procLf);
@@ -384,6 +401,7 @@ void Foam::solvers::monolithicShellRegion::buildFaces()
     deltaNei_.transfer(dNei);
     remoteSides_.transfer(remote);
 
+    hasAnyProcBaffle_ = returnReduce(localHasProcBaffle, orOp<bool>());
     Atot_ = sum(area_);
     reduce(Atot_, sumOp<scalar>());
 }
@@ -422,6 +440,23 @@ void Foam::solvers::monolithicShellRegion::buildEdgeTopology()
                 edgeFixTemp[fEs[ei]] = iter();
             }
         }
+    }
+    if (Pstream::parRun() && !edgeFixedT_.empty())
+    {
+        syncTools::syncEdgeList
+        (
+            mesh_,
+            edgeHasFixT,
+            orEqOp<bool>(),
+            false
+        );
+        syncTools::syncEdgeList
+        (
+            mesh_,
+            edgeFixTemp,
+            maxEqOp<scalar>(),
+            scalar(0)
+        );
     }
 
     // Mark mesh edges touching coupled (processor) patches
@@ -708,6 +743,7 @@ void Foam::solvers::monolithicShellRegion::buildEdgeTopology()
         }
     }
 
+    hasAnyHalo_ = returnReduce(nHalo_ > 0, orOp<bool>());
     localLinks_.transfer(links);
 }
 
@@ -749,13 +785,48 @@ void Foam::solvers::monolithicShellRegion::syncLayerIOFields()
 {
     const label nL = layers_.size();
     const label nFaces = meshFaces_.size();
+    const label nBnd = mesh_.nFaces() - mesh_.nInternalFaces();
+    const bool syncProc = Pstream::parRun() && hasAnyProcBaffle_;
+
     for (label ell = 0; ell < nL; ++ell)
     {
         IOField<scalar>& dst = layerT_[ell];
+        surfaceScalarField& fDst = layerFaceT_[ell];
+        scalarField& fInt = fDst.primitiveFieldRef();
         const label off = ell*nFaces;
+
+        scalarField bndVals(syncProc ? nBnd : 0, scalar(0));
         for (label i = 0; i < nFaces; ++i)
         {
-            dst[i] = Ts_[off + i];
+            const scalar ts = Ts_[off + i];
+            dst[i] = ts;
+            if (isPatch_)
+            {
+                fDst.boundaryFieldRef()[patchID_][i] = ts;
+            }
+            else if (!isProcOwned_[i])
+            {
+                fInt[meshFaces_[i]] = ts;
+            }
+            else
+            {
+                fDst.boundaryFieldRef()[procPatchID_[i]][procLocalFace_[i]] =
+                    ts;
+                if (syncProc)
+                {
+                    bndVals[procBfi_[i]] = ts;
+                }
+            }
+        }
+        if (syncProc)
+        {
+            syncTools::swapBoundaryFaceList(mesh_, bndVals);
+            forAll(remoteSides_, idx)
+            {
+                const RemoteCoupledSide& rs = remoteSides_[idx];
+                fDst.boundaryFieldRef()[rs.patchi][rs.localFacei] =
+                    bndVals[rs.bfi];
+            }
         }
     }
 }
@@ -770,7 +841,7 @@ void Foam::solvers::monolithicShellRegion::exchangeHalo
     const label nL = layers_.size();
     const label nFaces = meshFaces_.size();
     haloVals.setSize(nL*nHalo_);
-    if (!Pstream::parRun() || nHalo_ == 0)
+    if (!Pstream::parRun() || !hasAnyHalo_)
     {
         return;
     }
@@ -927,6 +998,7 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
     const boolList& isSolid,
     const volScalarField& kappaEff,
     const symmTensorField& kappaSolid,
+    const volScalarField& qr,
     scalarField& remoteG,
     scalarField& remoteT
 )
@@ -970,8 +1042,7 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
 
     // Prepare boundary swap buffers for processor-boundary faceZone shells
     const label nBnd = mesh_.nFaces() - mesh_.nInternalFaces();
-    const bool hasProcBaffle =
-        !isPatch_ && Pstream::parRun() && (nBnd > 0);
+    const bool hasProcBaffle = Pstream::parRun() && hasAnyProcBaffle_;
     remoteG.setSize(hasProcBaffle ? nBnd : 0, scalar(0));
     remoteT.setSize(hasProcBaffle ? nBnd : 0, scalar(0));
 
@@ -992,15 +1063,20 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
                     kInt,
                     kappaSolid
                 );
+            // Unflipped on higher rank means zone normal points out of this
+            // rank -> this cell sits on logical Side 1 (layer 0).
+            const bool isSide1 = !rs.flipped;
+            const ShellLayer& lay = isSide1 ? innerLayer : outerLayer;
+            const scalar rcSide = isSide1 ? innerLayer.RcInner : RcOuter_;
             remoteG[rs.bfi] =
                 monolithicCHT::shellSideConductance
                 (
                     rs.area,
                     rs.deltaOwn,
                     kC,
-                    outerLayer.thickness,
-                    outerLayer.kappaNormal,
-                    RcOuter_
+                    lay.thickness,
+                    lay.kappaNormal,
+                    rcSide
                 );
             remoteT[rs.bfi] = TInt[rs.ownerCelli];
         }
@@ -1014,6 +1090,7 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
         const vectorField& pSf = mesh_.Sf().boundaryField()[patchID_];
         const scalarField& pMagSf = mesh_.magSf().boundaryField()[patchID_];
         const fvPatchScalarField& kPatch = kappaEff.boundaryField()[patchID_];
+        const fvPatchScalarField& qrPatch = qr.boundaryField()[patchID_];
 
         for (label i = 0; i < nLocal; ++i)
         {
@@ -1035,6 +1112,12 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
                     innerLayer.RcInner
                 );
             T1_[i] = TInt[c];
+
+            // Couple fluid-side net radiative heat flux qr into inner layer
+            if (i < qrPatch.size())
+            {
+                Qface_[i] += qrPatch[i]*area_[i];
+            }
         }
 
         updateOuterPatchBC();
@@ -1044,40 +1127,43 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
         for (label i = 0; i < nLocal; ++i)
         {
             const label fi = meshFaces_[i];
+            const bool isFlip = faceFlipped_[i];
 
             if (!isProcOwned_[i])
             {
-                const label o = own[fi];
-                const label n = nei[fi];
+                const label c1 = isFlip ? nei[fi] : own[fi];
+                const label c2 = isFlip ? own[fi] : nei[fi];
+                const scalar d1 = isFlip ? deltaNei_[i] : deltaOwn_[i];
+                const scalar d2 = isFlip ? deltaOwn_[i] : deltaNei_[i];
                 const vector nf = SfInt[fi]/max(magSfInt[fi], vSmall);
-                const scalar kO =
-                    cellNormalKappa(o, nf, isSolid, kInt, kappaSolid);
-                const scalar kN =
-                    cellNormalKappa(n, nf, isSolid, kInt, kappaSolid);
+                const scalar k1 =
+                    cellNormalKappa(c1, nf, isSolid, kInt, kappaSolid);
+                const scalar k2 =
+                    cellNormalKappa(c2, nf, isSolid, kInt, kappaSolid);
 
                 G1_[i] =
                     monolithicCHT::shellSideConductance
                     (
                         area_[i],
-                        deltaOwn_[i],
-                        kO,
+                        d1,
+                        k1,
                         innerLayer.thickness,
                         innerLayer.kappaNormal,
                         innerLayer.RcInner
                     );
-                T1_[i] = TInt[o];
+                T1_[i] = TInt[c1];
 
                 G2_[i] =
                     monolithicCHT::shellSideConductance
                     (
                         area_[i],
-                        deltaNei_[i],
-                        kN,
+                        d2,
+                        k2,
                         outerLayer.thickness,
                         outerLayer.kappaNormal,
                         RcOuter_
                     );
-                T2_[i] = TInt[n];
+                T2_[i] = TInt[c2];
             }
             else
             {
@@ -1089,20 +1175,40 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
                 const scalar kO =
                     cellNormalKappa(c, nf, isSolid, kInt, kappaSolid);
 
-                G1_[i] =
-                    monolithicCHT::shellSideConductance
-                    (
-                        area_[i],
-                        deltaOwn_[i],
-                        kO,
-                        innerLayer.thickness,
-                        innerLayer.kappaNormal,
-                        innerLayer.RcInner
-                    );
-                T1_[i] = TInt[c];
+                if (!isFlip)
+                {
+                    G1_[i] =
+                        monolithicCHT::shellSideConductance
+                        (
+                            area_[i],
+                            deltaOwn_[i],
+                            kO,
+                            innerLayer.thickness,
+                            innerLayer.kappaNormal,
+                            innerLayer.RcInner
+                        );
+                    T1_[i] = TInt[c];
 
-                G2_[i] = remoteG[procBfi_[i]];
-                T2_[i] = remoteT[procBfi_[i]];
+                    G2_[i] = remoteG[procBfi_[i]];
+                    T2_[i] = remoteT[procBfi_[i]];
+                }
+                else
+                {
+                    G2_[i] =
+                        monolithicCHT::shellSideConductance
+                        (
+                            area_[i],
+                            deltaOwn_[i],
+                            kO,
+                            outerLayer.thickness,
+                            outerLayer.kappaNormal,
+                            RcOuter_
+                        );
+                    T2_[i] = TInt[c];
+
+                    G1_[i] = remoteG[procBfi_[i]];
+                    T1_[i] = remoteT[procBfi_[i]];
+                }
             }
         }
     }
@@ -1284,11 +1390,12 @@ void Foam::solvers::monolithicShellRegion::solveShell
     const volScalarField& T,
     const boolList& isSolid,
     const volScalarField& kappaEff,
-    const symmTensorField& kappaSolid
+    const symmTensorField& kappaSolid,
+    const volScalarField& qr
 )
 {
     const Time& runTime = mesh_.time();
-    ITstream ddtStream(mesh_.schemes().ddt("ddt(rhoC,T)"));
+    ITstream ddtStream(mesh_.schemes().ddt("ddt(T)"));
     const word ddtName(ddtStream);
     const bool isSteady = (ddtName == "steadyState");
 
@@ -1306,7 +1413,16 @@ void Foam::solvers::monolithicShellRegion::solveShell
 
     scalarField remoteG;
     scalarField remoteT;
-    updateSideCoupling(T, isSolid, kappaEff, kappaSolid, remoteG, remoteT);
+    updateSideCoupling
+    (
+        T,
+        isSolid,
+        kappaEff,
+        kappaSolid,
+        qr,
+        remoteG,
+        remoteT
+    );
 
     const label nL = layers_.size();
     const label nFaces = meshFaces_.size();
@@ -1338,7 +1454,7 @@ void Foam::solvers::monolithicShellRegion::solveShell
         isPatch_
      && (outerBCType_ == OUTER_CONVECTION)
      && (emissivityExt_ > 0);
-    const label maxRadPasses = hasOuterRad ? 8 : 1;
+    const label maxRadPasses = hasOuterRad ? 12 : 1;
 
     scalarField diag(nTot, scalar(0));
     scalarField rhs(nTot, scalar(0));
@@ -1433,6 +1549,7 @@ void Foam::solvers::monolithicShellRegion::solveShell
         const scalar Trad =
             TradExtFunc_.valid() ? TradExtFunc_->value(tNow) : Ta;
         const scalar sigmaSB = constant::physicoChemical::sigma.value();
+        const scalar radOmega = (pass >= 2) ? scalar(0.5) : scalar(1);
 
         scalar maxDiff = 0;
         for (label i = 0; i < nFaces; ++i)
@@ -1457,14 +1574,17 @@ void Foam::solvers::monolithicShellRegion::solveShell
                     Trad
                 );
             maxDiff = max(maxDiff, mag(tNew - ToutExt_[i]));
-            ToutExt_[i] = tNew;
+            ToutExt_[i] = (scalar(1) - radOmega)*ToutExt_[i] + radOmega*tNew;
         }
         reduce(maxDiff, maxOp<scalar>());
         if (maxDiff < scalar(1e-8))
         {
-            updateOuterPatchBC();
             break;
         }
+    }
+    if (hasOuterRad)
+    {
+        updateOuterPatchBC();
     }
 
     syncLayerIOFields();
@@ -1494,6 +1614,8 @@ Foam::solvers::monolithicShellRegion::monolithicShellRegion
     absTol_(dict.lookupOrDefault<scalar>("absTol", 1e-12)),
     maxIter_(dict.lookupOrDefault<label>("maxIter", 2000)),
     Atot_(0),
+    hasAnyProcBaffle_(false),
+    hasAnyHalo_(false),
     deltaTOld_(0),
     hasOldOld_(false),
     curTimeIndex_(mesh.time().timeIndex()),
@@ -1527,6 +1649,15 @@ Foam::solvers::monolithicShellRegion::monolithicShellRegion
                 << "Shell '" << name_ << "': boundary patch '" << pName
                 << "' not found on mesh." << exit(FatalIOError);
         }
+        const fvPatchScalarField& tPatch = T.boundaryField()[patchID_];
+        if (tPatch.fixesValue() || tPatch.type() == "externalTemperature")
+        {
+            FatalIOErrorInFunction(dict)
+                << "Shell '" << name_ << "' on boundary patch '" << pName
+                << "' requires zeroGradient on region0 T (found '"
+                << tPatch.type() << "'), to avoid duplicate boundary "
+                << "heat flux." << exit(FatalIOError);
+        }
     }
     else
     {
@@ -1554,10 +1685,50 @@ Foam::solvers::monolithicShellRegion::monolithicShellRegion
                 << exit(FatalIOError);
         }
         layers_.setSize(layerDicts.size());
+        bool anyLayerQ = false;
         forAll(layerDicts, ell)
         {
             const word defName(word("layer") + Foam::name(ell));
             layers_.set(ell, parseLayer(layerDicts[ell], defName));
+            if (layers_[ell].QFunc.valid())
+            {
+                anyLayerQ = true;
+            }
+        }
+        // Support top-level Q/q on multi-layer shells when no layer sets Q/q
+        if (dict.found("Q") || dict.found("q"))
+        {
+            if (anyLayerQ)
+            {
+                FatalIOErrorInFunction(dict)
+                    << "Shell '" << name_ << "' specifies both top-level Q/q "
+                    << "and per-layer Q/q. Use one or the other."
+                    << exit(FatalIOError);
+            }
+            if (dict.found("Q"))
+            {
+                layers_[0].isTotalPower = true;
+                layers_[0].QFunc =
+                    Function1<scalar>::New
+                    (
+                        "Q",
+                        mesh_.time().userUnits(),
+                        dimPower,
+                        dict
+                    );
+            }
+            else
+            {
+                layers_[0].isTotalPower = false;
+                layers_[0].QFunc =
+                    Function1<scalar>::New
+                    (
+                        "q",
+                        mesh_.time().userUnits(),
+                        dimPower/dimArea,
+                        dict
+                    );
+            }
         }
     }
     else
@@ -1591,14 +1762,20 @@ Foam::solvers::monolithicShellRegion::monolithicShellRegion
     const label nL = layers_.size();
     const label nFaces = meshFaces_.size();
 
-    // Create persistent per-layer IOFields (READ_IF_PRESENT for restart)
+    // Create persistent per-layer IOFields and repartition-safe surface fields
     layerT_.setSize(nL);
+    layerFaceT_.setSize(nL);
+    boolList faceFieldOnDisk(nL, false);
     for (label ell = 0; ell < nL; ++ell)
     {
         const word fieldName =
             (nL == 1)
           ? word("shellT_" + name_)
           : word("shellT_" + name_ + "_" + layers_[ell].name);
+        const word faceFieldName =
+            (nL == 1)
+          ? word("shellFaceT_" + name_)
+          : word("shellFaceT_" + name_ + "_" + layers_[ell].name);
 
         layerT_.set
         (
@@ -1616,9 +1793,29 @@ Foam::solvers::monolithicShellRegion::monolithicShellRegion
                 0
             )
         );
+
+        typeIOobject<surfaceScalarField> faceIO
+        (
+            faceFieldName,
+            mesh_.time().name(),
+            mesh_,
+            IOobject::READ_IF_PRESENT,
+            IOobject::AUTO_WRITE
+        );
+        faceFieldOnDisk[ell] = faceIO.headerOk();
+        layerFaceT_.set
+        (
+            ell,
+            new surfaceScalarField
+            (
+                faceIO,
+                mesh_,
+                dimensionedScalar(dimTemperature, 300)
+            )
+        );
     }
 
-    // Initialise Ts_ from loaded IOFields or adjacent 3D cell temperatures
+    // Initialise Ts_ from loaded IOFields, reconstructed surface fields, or T
     Ts_.setSize(nL*nFaces, scalar(300));
     const scalarField& TInt = T.primitiveField();
     const labelUList& own = mesh_.owner();
@@ -1649,16 +1846,46 @@ Foam::solvers::monolithicShellRegion::monolithicShellRegion
     for (label ell = 0; ell < nL; ++ell)
     {
         IOField<scalar>& lf = layerT_[ell];
+        const surfaceScalarField& sf = layerFaceT_[ell];
         const label off = ell*nFaces;
-        if (lf.size() == nFaces)
+        if (lf.size() == nFaces && (nFaces > 0 || !faceFieldOnDisk[ell]))
         {
             for (label i = 0; i < nFaces; ++i)
             {
                 Ts_[off + i] = lf[i];
             }
         }
+        else if (faceFieldOnDisk[ell])
+        {
+            lf.setSize(nFaces);
+            for (label i = 0; i < nFaces; ++i)
+            {
+                scalar tv = initFaceT[i];
+                if (isPatch_)
+                {
+                    tv = sf.boundaryField()[patchID_][i];
+                }
+                else if (!isProcOwned_[i])
+                {
+                    tv = sf.primitiveField()[meshFaces_[i]];
+                }
+                else
+                {
+                    tv = sf.boundaryField()[procPatchID_[i]][procLocalFace_[i]];
+                }
+                lf[i] = tv;
+                Ts_[off + i] = tv;
+            }
+        }
         else
         {
+            if (mesh_.time().value() > small && nFaces > 0)
+            {
+                WarningInFunction
+                    << "Shell '" << name_ << "' layer '" << layers_[ell].name
+                    << "' restart field missing at time " << mesh_.time().name()
+                    << "; re-initialising from adjacent 3D cell T." << endl;
+            }
             lf.setSize(nFaces);
             for (label i = 0; i < nFaces; ++i)
             {
@@ -1798,16 +2025,18 @@ void Foam::solvers::monolithicShellRegion::solveAndCouple
     const boolList& isSolid,
     const volScalarField& kappaEff,
     const symmTensorField& kappaSolid,
+    const volScalarField& qr,
     volScalarField& shellSu,
     volScalarField& shellSp
 )
 {
-    solveShell(T, isSolid, kappaEff, kappaSolid);
+    solveShell(T, isSolid, kappaEff, kappaSolid, qr);
 
-    // Couple layer 0 to inner/owner 3D cells and layer L-1 to outer/neighbour
+    // Couple layer 0 to logical Side 1 and layer L-1 to logical Side 2
     const label nL = layers_.size();
     const label n = meshFaces_.size();
     const label outerOff = (nL - 1)*n;
+    const ShellLayer& innerLayer = layers_[0];
     const ShellLayer& outerLayer = layers_[nL - 1];
 
     scalarField& suInt = shellSu.primitiveFieldRef();
@@ -1830,38 +2059,49 @@ void Foam::solvers::monolithicShellRegion::solveAndCouple
     else
     {
         const label nBnd = mesh_.nFaces() - mesh_.nInternalFaces();
-        const bool hasProcBaffle = Pstream::parRun() && (nBnd > 0);
-        scalarField bndTsOuter(hasProcBaffle ? nBnd : 0, scalar(0));
+        const bool hasProcBaffle = Pstream::parRun() && hasAnyProcBaffle_;
+        scalarField bndTsRemote(hasProcBaffle ? nBnd : 0, scalar(0));
 
         for (label i = 0; i < n; ++i)
         {
             const label fi = meshFaces_[i];
+            const bool isFlip = faceFlipped_[i];
             if (!isProcOwned_[i])
             {
-                const label o = own[fi];
-                const label nCell = nei[fi];
-                const scalar g1OverV = G1_[i]/V[o];
-                const scalar g2OverV = G2_[i]/V[nCell];
-                suInt[o] += g1OverV*Ts_[i];
-                spInt[o] -= g1OverV;
-                suInt[nCell] += g2OverV*Ts_[outerOff + i];
-                spInt[nCell] -= g2OverV;
+                const label c1 = isFlip ? nei[fi] : own[fi];
+                const label c2 = isFlip ? own[fi] : nei[fi];
+                const scalar g1OverV = G1_[i]/V[c1];
+                const scalar g2OverV = G2_[i]/V[c2];
+                suInt[c1] += g1OverV*Ts_[i];
+                spInt[c1] -= g1OverV;
+                suInt[c2] += g2OverV*Ts_[outerOff + i];
+                spInt[c2] -= g2OverV;
             }
             else
             {
                 const label pi = procPatchID_[i];
                 const label lf = procLocalFace_[i];
                 const label c = mesh_.boundary()[pi].faceCells()[lf];
-                const scalar g1OverV = G1_[i]/V[c];
-                suInt[c] += g1OverV*Ts_[i];
-                spInt[c] -= g1OverV;
-                bndTsOuter[procBfi_[i]] = Ts_[outerOff + i];
+                if (!isFlip)
+                {
+                    const scalar g1OverV = G1_[i]/V[c];
+                    suInt[c] += g1OverV*Ts_[i];
+                    spInt[c] -= g1OverV;
+                    bndTsRemote[procBfi_[i]] = Ts_[outerOff + i];
+                }
+                else
+                {
+                    const scalar g2OverV = G2_[i]/V[c];
+                    suInt[c] += g2OverV*Ts_[outerOff + i];
+                    spInt[c] -= g2OverV;
+                    bndTsRemote[procBfi_[i]] = Ts_[i];
+                }
             }
         }
 
         if (hasProcBaffle)
         {
-            syncTools::swapBoundaryFaceList(mesh_, bndTsOuter);
+            syncTools::swapBoundaryFaceList(mesh_, bndTsRemote);
             const scalarField& kInt = kappaEff.primitiveField();
             forAll(remoteSides_, idx)
             {
@@ -1878,18 +2118,21 @@ void Foam::solvers::monolithicShellRegion::solveAndCouple
                         kInt,
                         kappaSolid
                     );
+                const bool isSide1 = !rs.flipped;
+                const ShellLayer& lay = isSide1 ? innerLayer : outerLayer;
+                const scalar rcSide = isSide1 ? innerLayer.RcInner : RcOuter_;
                 const scalar gSide =
                     monolithicCHT::shellSideConductance
                     (
                         rs.area,
                         rs.deltaOwn,
                         kC,
-                        outerLayer.thickness,
-                        outerLayer.kappaNormal,
-                        RcOuter_
+                        lay.thickness,
+                        lay.kappaNormal,
+                        rcSide
                     );
                 const scalar gOverV = gSide/V[rs.ownerCelli];
-                suInt[rs.ownerCelli] += gOverV*bndTsOuter[rs.bfi];
+                suInt[rs.ownerCelli] += gOverV*bndTsRemote[rs.bfi];
                 spInt[rs.ownerCelli] -= gOverV;
             }
         }
@@ -1950,10 +2193,11 @@ void Foam::solvers::monolithicShellRegion::postUpdate
     const boolList& isSolid,
     const volScalarField& kappaEff,
     const symmTensorField& kappaSolid,
+    const volScalarField& qr,
     const bool logSummary
 )
 {
-    solveShell(T, isSolid, kappaEff, kappaSolid);
+    solveShell(T, isSolid, kappaEff, kappaSolid, qr);
 
     if (isPatch_)
     {

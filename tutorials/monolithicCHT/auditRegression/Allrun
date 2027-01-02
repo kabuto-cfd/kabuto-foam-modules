@@ -1,0 +1,10 @@
+#!/bin/sh
+# Adversarial regression suite covering all independent audit findings (Audits 1-4):
+# sparse 3p/4p MPI (with fvDOM & shell), 45-deg skewed adiabatic walls, PCM BDF2
+# conservation + alphaL=1 step-1 + maxIter=1 warning, condensation relax invariance,
+# high-y+ non-boiling parity, multi-layer faceZone renumberMesh + 2->1 restart +
+# top-level Q, exterior shell + fvDOM qr, 345 K peak kappa(T), typo zone error,
+# and writeFormat binary 4-core MPI.
+cd "${0%/*}" || exit 1
+rm -rf cases
+python3 run_suite.py

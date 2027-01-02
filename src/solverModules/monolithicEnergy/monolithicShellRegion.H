@@ -129,6 +129,7 @@ class monolithicShellRegion
             label ownerCelli;
             scalar area;
             scalar deltaOwn;
+            bool flipped;
         };
 
 
@@ -161,6 +162,7 @@ class monolithicShellRegion
 
         //- Local shell faces owned by this rank
         labelList meshFaces_;
+        boolList faceFlipped_;
         boolList isProcOwned_;
         labelList procPatchID_;
         labelList procLocalFace_;
@@ -172,8 +174,14 @@ class monolithicShellRegion
         //- Processor faces where the remote lower-rank proc owns the shell face
         List<RemoteCoupledSide> remoteSides_;
 
+        //- Global MPI collective guards (identical across all ranks)
+        bool hasAnyProcBaffle_;
+        bool hasAnyHalo_;
+
         //- Persistent per-layer temperature state (shellT_<name>[_<layer>])
         PtrList<IOField<scalar>> layerT_;
+        //- Repartition-safe reconstructed surfaceScalarField state
+        PtrList<surfaceScalarField> layerFaceT_;
         //- Flattened state vectors of size nLayers * nFaces: idx = ell*n + i
         scalarField Ts_;
         scalarField TsOld_;
@@ -228,7 +236,7 @@ class monolithicShellRegion
         //- Precompute through-thickness interlayer conductances Ginter_
         void buildInterlayerConductances();
 
-        //- Sync flattened Ts_ into persisted IOFields layerT_
+        //- Sync flattened Ts_ into persisted IOFields layerT_ & layerFaceT_
         void syncLayerIOFields();
 
         //- Exchange multi-layer halo vector values across MPI ranks
@@ -255,6 +263,7 @@ class monolithicShellRegion
             const boolList& isSolid,
             const volScalarField& kappaEff,
             const symmTensorField& kappaSolid,
+            const volScalarField& qr,
             scalarField& remoteG,
             scalarField& remoteT
         );
@@ -276,7 +285,8 @@ class monolithicShellRegion
             const volScalarField& T,
             const boolList& isSolid,
             const volScalarField& kappaEff,
-            const symmTensorField& kappaSolid
+            const symmTensorField& kappaSolid,
+            const volScalarField& qr
         );
 
 
@@ -346,6 +356,7 @@ public:
             const boolList& isSolid,
             const volScalarField& kappaEff,
             const symmTensorField& kappaSolid,
+            const volScalarField& qr,
             volScalarField& shellSu,
             volScalarField& shellSp
         );
@@ -358,6 +369,7 @@ public:
             const boolList& isSolid,
             const volScalarField& kappaEff,
             const symmTensorField& kappaSolid,
+            const volScalarField& qr,
             const bool logSummary
         );
 
