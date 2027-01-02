@@ -251,7 +251,13 @@ inline scalar analyticalFinTemperature
     {
         return Tbase;
     }
-    return Ta + (Tbase - Ta)*cosh(m*max(L - x, scalar(0)))/cosh(mL);
+    const scalar mx = m*max(x, scalar(0));
+    const scalar mLmx = m*max(L - x, scalar(0));
+    const scalar ratio =
+        Foam::exp(-mx)
+       *(scalar(1) + Foam::exp(-scalar(2)*mLmx))
+       /(scalar(1) + Foam::exp(-scalar(2)*mL));
+    return Ta + (Tbase - Ta)*ratio;
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

@@ -258,16 +258,28 @@ void generateContactFaceZones
         faceFlip.transfer(flipMap);
 
         const label nFound = faceAddr.size();
-        mesh.faceZones().append
-        (
-            new faceZone
+        const label existingID = mesh.faceZones().findIndex(zName);
+        if (existingID != -1)
+        {
+            mesh.faceZones()[existingID].resetAddressing
             (
-                zName,
                 move(faceAddr),
-                move(faceFlip),
-                mesh.faceZones()
-            )
-        );
+                move(faceFlip)
+            );
+        }
+        else
+        {
+            mesh.faceZones().append
+            (
+                new faceZone
+                (
+                    zName,
+                    move(faceAddr),
+                    move(faceFlip),
+                    mesh.faceZones()
+                )
+            );
+        }
         modified = true;
 
         Info<< "prepMonolithicCHT: generated faceZone '" << zName
@@ -648,9 +660,37 @@ int main(int argc, char *argv[])
     if (args.optionFound("decomposeMap"))
     {
         label nProcs = 0;
-        while (isDir(runTime.path()/(word("processor") + name(nProcs))))
+        typeIOobject<IOdictionary> decompIO
+        (
+            "decomposeParDict",
+            runTime.system(),
+            mesh,
+            IOobject::MUST_READ,
+            IOobject::NO_WRITE,
+            false
+        );
+        if (decompIO.headerOk())
         {
-            nProcs++;
+            const IOdictionary decompDict(decompIO);
+            nProcs = decompDict.lookup<label>("numberOfSubdomains");
+            for (label p = 0; p < nProcs; ++p)
+            {
+                if (!isDir(runTime.path()/(word("processor") + name(p))))
+                {
+                    FatalErrorInFunction
+                        << "Missing processor" << p << " directory for "
+                        << "numberOfSubdomains=" << nProcs
+                        << ". Run `decomposePar` on region0 first."
+                        << exit(FatalError);
+                }
+            }
+        }
+        else
+        {
+            while (isDir(runTime.path()/(word("processor") + name(nProcs))))
+            {
+                nProcs++;
+            }
         }
         if (nProcs == 0)
         {

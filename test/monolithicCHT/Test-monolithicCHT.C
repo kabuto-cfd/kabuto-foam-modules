@@ -83,8 +83,36 @@ int main()
     (
         "harmonic_weighted",
         harmonicConductivity(0.25, 100, 10),
-        (100*10)/(0.75*100 + 0.25*10)
+        (100*10)/(0.25*100 + 0.75*10)
     );
+    checkNear
+    (
+        "harmonic_weighted_swapped",
+        harmonicConductivity(0.75, 10, 100),
+        (100*10)/(0.25*100 + 0.75*10)
+    );
+    checkNear
+    (
+        "pd_valid_tensor",
+        isPositiveDefiniteTensor(symmTensor(10, 2, 0, 10, 0, 5)) ? 1 : 0,
+        1
+    );
+    checkNear
+    (
+        "pd_invalid_tensor",
+        isPositiveDefiniteTensor(symmTensor(1, 2, 0, 1, 0, 1)) ? 1 : 0,
+        0
+    );
+    {
+        const symmTensor kCol =
+            rotatedKappaTensor
+            (
+                vector(10, 20, 30),
+                vector(1, 0, 0),
+                vector(1, 0, 0)
+            );
+        checkNear("rot_collinear_x_trace", tr(kCol), 60);
+    }
     checkNear
     (
         "harmonic_zero_floor",

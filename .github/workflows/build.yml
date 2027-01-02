@@ -63,6 +63,14 @@ jobs:
           tutorials/diffusionExchange/tumourNodule/Allrun
           tutorials/monolithicCHT/slab1d/Allrun
           tutorials/monolithicCHT/ductBlock/Allrun
+          tutorials/monolithicCHT/radiationCavity/Allrun
+          tutorials/monolithicCHT/transientPulse/Allrun
+          tutorials/monolithicCHT/shellConduction/Allrun
+          tutorials/monolithicCHT/multiLayerShell/Allrun
+          tutorials/monolithicCHT/advancedFeatures/Allrun
+          tutorials/monolithicCHT/phaseChangeLevel12/Allrun
+          tutorials/monolithicCHT/industrialValidation/Allrun
+          tutorials/monolithicCHT/auditRegression/Allrun
 
       - name: Logs on failure
         if: failure()
