@@ -23,9 +23,10 @@ License
 #include "monolithicEnergy.H"
 #include "monolithicInterfaceMath.H"
 #include "labelIOList.H"
-#include "syncTools.H"
 #include "IFstream.H"
-#include "HashTable.H"
+#include "IOobject.H"
+#include "Map.H"
+#include "syncTools.H"
 
 // * * * * * * * * * * * * Private Member Functions  * * * * * * * * * * * * //
 
@@ -42,9 +43,9 @@ Foam::label Foam::solvers::monolithicEnergy::getOrAddZoneTag
             return i;
         }
     }
-    const label id = tagNames.size();
+    const label idx = tagNames.size();
     tagNames.append(zName);
-    return id;
+    return idx;
 }
 
 
@@ -53,9 +54,16 @@ Foam::label Foam::solvers::monolithicEnergy::findZoneTag
     const word& zName
 ) const
 {
-    if (zName == fluidRegionName_ || zName == "fluid")
+    if (zName == "fluid")
     {
         return -1;
+    }
+    forAll(fluidRegionNames_, ri)
+    {
+        if (fluidRegionNames_[ri] == zName)
+        {
+            return -1;
+        }
     }
     forAll(solidZoneNames_, i)
     {
@@ -77,14 +85,14 @@ Foam::scalar Foam::solvers::monolithicEnergy::lookupPairRc
     scalar rc = 0;
     forAll(zonePairRcs_, i)
     {
-        const ZonePairRc& zp = zonePairRcs_[i];
+        const ZonePairRc& p = zonePairRcs_[i];
         if
         (
-            (zp.tagA == tagA && zp.tagB == tagB)
-         || (zp.tagA == tagB && zp.tagB == tagA)
+            (p.tagA == tagA && p.tagB == tagB)
+         || (p.tagA == tagB && p.tagB == tagA)
         )
         {
-            rc = max(rc, zp.Rc);
+            rc = max(rc, p.Rc);
         }
     }
     return rc;
@@ -103,7 +111,6 @@ Foam::labelList Foam::solvers::monolithicEnergy::readGlobalLabelList
             << "Cannot open global addressing file: " << filePath
             << exit(FatalError);
     }
-
     token tok(is);
     if (tok.isWord() && tok.wordToken() == "FoamFile")
     {
@@ -118,7 +125,7 @@ Foam::labelList Foam::solvers::monolithicEnergy::readGlobalLabelList
                 << "Expected '{' after FoamFile in " << filePath
                 << exit(FatalIOError);
         }
-        int depth = 1;
+        label depth = 1;
         while (depth > 0 && is.good())
         {
             token t(is);
@@ -140,8 +147,8 @@ Foam::labelList Foam::solvers::monolithicEnergy::readGlobalLabelList
         is.putBack(tok);
     }
 
-    labelList list(is);
-    return list;
+    labelList vals(is);
+    return vals;
 }
 
 
@@ -152,90 +159,23 @@ void Foam::solvers::monolithicEnergy::initAddressing()
         return;
     }
 
-    const fvMesh& fluidMesh = runTime.lookupObject<fvMesh>(fluidRegionName_);
+    cellFluidRegion_.setSize(mesh.nCells(), -1);
 
-    if (!Pstream::parRun())
+    label nSolidTot = 0;
+    forAll(isSolid_, c)
     {
-        const labelIOList cellAddr
-        (
-            IOobject
-            (
-                "cellRegionAddressing",
-                runTime.constant(),
-                fluidRegionName_/polyMesh::meshSubDir,
-                runTime,
-                IOobject::MUST_READ,
-                IOobject::NO_WRITE,
-                false
-            )
-        );
-        const labelIOList faceAddr
-        (
-            IOobject
-            (
-                "faceRegionAddressing",
-                runTime.constant(),
-                fluidRegionName_/polyMesh::meshSubDir,
-                runTime,
-                IOobject::MUST_READ,
-                IOobject::NO_WRITE,
-                false
-            )
-        );
-
-        if
-        (
-            cellAddr.size() != fluidMesh.nCells()
-         || faceAddr.size() != fluidMesh.nFaces()
-        )
+        if (isSolid_[c])
         {
-            FatalErrorInFunction
-                << "Addressing size mismatch: cellAddr=" << cellAddr.size()
-                << " (fluid nCells=" << fluidMesh.nCells() << "), faceAddr="
-                << faceAddr.size() << " (fluid nFaces=" << fluidMesh.nFaces()
-                << ")" << exit(FatalError);
-        }
-
-        fluidToFullCell_ = cellAddr;
-        fluidToFullFace_.setSize(faceAddr.size());
-        fluidFaceFlipped_.setSize(faceAddr.size(), false);
-        forAll(faceAddr, ff)
-        {
-            const label code = faceAddr[ff];
-            if (code > 0)
-            {
-                fluidToFullFace_[ff] = code - 1;
-                fluidFaceFlipped_[ff] = false;
-            }
-            else if (code < 0)
-            {
-                fluidToFullFace_[ff] = -code - 1;
-                fluidFaceFlipped_[ff] = true;
-            }
-            else
-            {
-                FatalErrorInFunction
-                    << "Zero entry in faceRegionAddressing at " << ff
-                    << exit(FatalError);
-            }
+            nSolidTot++;
         }
     }
-    else
-    {
-        const fileName globalMeshDir
-        (
-            runTime.rootPath()/runTime.globalCaseName()/runTime.constant()
-           /fluidRegionName_/polyMesh::meshSubDir
-        );
-        const labelList globalCellRegAddr
-        (
-            readGlobalLabelList(globalMeshDir/"cellRegionAddressing")
-        );
-        const labelList globalFaceRegAddr
-        (
-            readGlobalLabelList(globalMeshDir/"faceRegionAddressing")
-        );
+    reduce(nSolidTot, sumOp<label>());
 
+    // Parallel full-mesh global->local lookup maps (built once across regions)
+    Map<label> globalToLocalFullCell;
+    Map<label> globalToLocalFullFace;
+    if (Pstream::parRun())
+    {
         const labelIOList fullCellProcAddr
         (
             IOobject
@@ -262,154 +202,250 @@ void Foam::solvers::monolithicEnergy::initAddressing()
                 false
             )
         );
-        const labelIOList fluidCellProcAddr
-        (
-            IOobject
-            (
-                "cellProcAddressing",
-                runTime.constant(),
-                fluidRegionName_/polyMesh::meshSubDir,
-                runTime,
-                IOobject::MUST_READ,
-                IOobject::NO_WRITE,
-                false
-            )
-        );
-        const labelIOList fluidFaceProcAddr
-        (
-            IOobject
-            (
-                "faceProcAddressing",
-                runTime.constant(),
-                fluidRegionName_/polyMesh::meshSubDir,
-                runTime,
-                IOobject::MUST_READ,
-                IOobject::NO_WRITE,
-                false
-            )
-        );
-
-        Map<label> globalToLocalFullCell(2*fullCellProcAddr.size());
+        globalToLocalFullCell.resize(2*fullCellProcAddr.size());
         forAll(fullCellProcAddr, lc)
         {
             globalToLocalFullCell.insert(fullCellProcAddr[lc], lc);
         }
-
-        Map<label> globalToLocalFullFace(2*fullFaceProcAddr.size());
+        globalToLocalFullFace.resize(2*fullFaceProcAddr.size());
         forAll(fullFaceProcAddr, lf)
         {
             const label code = fullFaceProcAddr[lf];
             const label gf = mag(code) - 1;
-            globalToLocalFullFace.insert(gf, code > 0 ? (lf + 1) : -(lf + 1));
+            globalToLocalFullFace.insert
+            (
+                gf,
+                code > 0 ? (lf + 1) : -(lf + 1)
+            );
         }
+    }
 
-        fluidToFullCell_.setSize(fluidMesh.nCells(), -1);
-        forAll(fluidCellProcAddr, fc)
+    // 1. Build addressing for each fluid region view
+    forAll(fluidViews_, ri)
+    {
+        FluidRegionView& fv = fluidViews_[ri];
+        const fvMesh& fluidMesh = runTime.lookupObject<fvMesh>(fv.name);
+
+        if (!Pstream::parRun())
         {
-            const label gFluidC = fluidCellProcAddr[fc];
-            const label gFullC = globalCellRegAddr[gFluidC];
-            const Map<label>::const_iterator it =
-                globalToLocalFullCell.find(gFullC);
-            if (it == globalToLocalFullCell.end())
+            const labelIOList cellAddr
+            (
+                IOobject
+                (
+                    "cellRegionAddressing",
+                    runTime.constant(),
+                    fv.name/polyMesh::meshSubDir,
+                    runTime,
+                    IOobject::MUST_READ,
+                    IOobject::NO_WRITE,
+                    false
+                )
+            );
+            const labelIOList faceAddr
+            (
+                IOobject
+                (
+                    "faceRegionAddressing",
+                    runTime.constant(),
+                    fv.name/polyMesh::meshSubDir,
+                    runTime,
+                    IOobject::MUST_READ,
+                    IOobject::NO_WRITE,
+                    false
+                )
+            );
+
+            if
+            (
+                cellAddr.size() != fluidMesh.nCells()
+             || faceAddr.size() != fluidMesh.nFaces()
+            )
             {
                 FatalErrorInFunction
-                    << "Rank mismatch on processor " << Pstream::myProcNo()
-                    << ": fluid local cell " << fc << " (global fluid "
-                    << gFluidC << " -> global full " << gFullC
-                    << ") does not belong to this processor in region0. "
-                    << "Ensure prepMonolithicCHT -decomposeMap and "
-                    << "decomposePar -region fluid with method manual "
-                    << "were used." << exit(FatalError);
+                    << "Addressing size mismatch for region '" << fv.name
+                    << "': cellAddr=" << cellAddr.size()
+                    << " (fluid nCells=" << fluidMesh.nCells()
+                    << "), faceAddr=" << faceAddr.size()
+                    << " (fluid nFaces=" << fluidMesh.nFaces()
+                    << ")" << exit(FatalError);
             }
-            fluidToFullCell_[fc] = it();
+
+            fv.fluidToFullCell = cellAddr;
+            fv.fluidToFullFace.setSize(faceAddr.size());
+            fv.fluidFaceFlipped.setSize(faceAddr.size(), false);
+            forAll(faceAddr, ff)
+            {
+                const label code = faceAddr[ff];
+                if (code > 0)
+                {
+                    fv.fluidToFullFace[ff] = code - 1;
+                    fv.fluidFaceFlipped[ff] = false;
+                }
+                else if (code < 0)
+                {
+                    fv.fluidToFullFace[ff] = -code - 1;
+                    fv.fluidFaceFlipped[ff] = true;
+                }
+                else
+                {
+                    FatalErrorInFunction
+                        << "Zero entry in faceRegionAddressing for region '"
+                        << fv.name << "' at " << ff << exit(FatalError);
+                }
+            }
+        }
+        else
+        {
+            const fileName globalMeshDir
+            (
+                runTime.rootPath()/runTime.globalCaseName()/runTime.constant()
+               /fv.name/polyMesh::meshSubDir
+            );
+            const labelList globalCellRegAddr
+            (
+                readGlobalLabelList(globalMeshDir/"cellRegionAddressing")
+            );
+            const labelList globalFaceRegAddr
+            (
+                readGlobalLabelList(globalMeshDir/"faceRegionAddressing")
+            );
+
+            const labelIOList fluidCellProcAddr
+            (
+                IOobject
+                (
+                    "cellProcAddressing",
+                    runTime.constant(),
+                    fv.name/polyMesh::meshSubDir,
+                    runTime,
+                    IOobject::MUST_READ,
+                    IOobject::NO_WRITE,
+                    false
+                )
+            );
+            const labelIOList fluidFaceProcAddr
+            (
+                IOobject
+                (
+                    "faceProcAddressing",
+                    runTime.constant(),
+                    fv.name/polyMesh::meshSubDir,
+                    runTime,
+                    IOobject::MUST_READ,
+                    IOobject::NO_WRITE,
+                    false
+                )
+            );
+
+            fv.fluidToFullCell.setSize(fluidMesh.nCells(), -1);
+            forAll(fluidCellProcAddr, fc)
+            {
+                const label gFluidC = fluidCellProcAddr[fc];
+                const label gFullC = globalCellRegAddr[gFluidC];
+                const Map<label>::const_iterator it =
+                    globalToLocalFullCell.find(gFullC);
+                if (it == globalToLocalFullCell.end())
+                {
+                    FatalErrorInFunction
+                        << "Rank mismatch on processor " << Pstream::myProcNo()
+                        << " for region '" << fv.name << "': local cell "
+                        << fc << " (global full " << gFullC
+                        << ") not on this processor in region0."
+                        << exit(FatalError);
+                }
+                fv.fluidToFullCell[fc] = it();
+            }
+
+            fv.fluidToFullFace.setSize(fluidMesh.nFaces(), -1);
+            fv.fluidFaceFlipped.setSize(fluidMesh.nFaces(), false);
+            forAll(fluidFaceProcAddr, ff)
+            {
+                const label fProcCode = fluidFaceProcAddr[ff];
+                const label gFluidF = mag(fProcCode) - 1;
+                const bool fProcFlip = (fProcCode < 0);
+
+                const label gRegCode = globalFaceRegAddr[gFluidF];
+                const label gFullF = mag(gRegCode) - 1;
+                const bool gRegFlip = (gRegCode < 0);
+
+                const Map<label>::const_iterator it =
+                    globalToLocalFullFace.find(gFullF);
+                if (it == globalToLocalFullFace.end())
+                {
+                    FatalErrorInFunction
+                        << "Face rank mismatch on processor "
+                        << Pstream::myProcNo() << " for region '" << fv.name
+                        << "': fluid local face " << ff
+                        << " -> global full face " << gFullF
+                        << " not present on this rank." << exit(FatalError);
+                }
+                const label localFullCode = it();
+                const label localFullF = mag(localFullCode) - 1;
+                const bool fullProcFlip = (localFullCode < 0);
+
+                fv.fluidToFullFace[ff] = localFullF;
+                fv.fluidFaceFlipped[ff] =
+                    (fProcFlip != gRegFlip) != fullProcFlip;
+            }
         }
 
-        fluidToFullFace_.setSize(fluidMesh.nFaces(), -1);
-        fluidFaceFlipped_.setSize(fluidMesh.nFaces(), false);
-        forAll(fluidFaceProcAddr, ff)
+        forAll(fv.fluidToFullCell, fc)
         {
-            const label fProcCode = fluidFaceProcAddr[ff];
-            const label gFluidF = mag(fProcCode) - 1;
-            const bool fProcFlip = (fProcCode < 0);
-
-            const label gRegCode = globalFaceRegAddr[gFluidF];
-            const label gFullF = mag(gRegCode) - 1;
-            const bool gRegFlip = (gRegCode < 0);
-
-            const Map<label>::const_iterator it =
-                globalToLocalFullFace.find(gFullF);
-            if (it == globalToLocalFullFace.end())
+            const label fullC = fv.fluidToFullCell[fc];
+            if
+            (
+                fullC < 0
+             || fullC >= mesh.nCells()
+             || isSolid_[fullC]
+             || cellFluidRegion_[fullC] != -1
+            )
             {
                 FatalErrorInFunction
-                    << "Face rank mismatch on processor " << Pstream::myProcNo()
-                    << ": fluid local face " << ff << " -> global full face "
-                    << gFullF << " not present on this rank."
+                    << "Invalid or overlapping fluid->full cell map for '"
+                    << fv.name << "' at fluid cell " << fc
+                    << " -> full cell " << fullC << exit(FatalError);
+            }
+            cellFluidRegion_[fullC] = ri;
+        }
+
+        fv.interfacePatchID =
+            fluidMesh.boundary().findIndex(fv.interfacePatchName);
+        if (fv.interfacePatchID == -1)
+        {
+            fv.interfacePatchID =
+                fluidMesh.boundary().findIndex(interfacePatchName_);
+        }
+
+        fv.fullToFluidIface.setSize(mesh.nFaces(), -1);
+        if (fv.interfacePatchID == -1)
+        {
+            if (nSolidTot > 0 && fluidViews_.size() == 1)
+            {
+                FatalErrorInFunction
+                    << "Interface patch '" << fv.interfacePatchName
+                    << "' not found on region '" << fv.name
+                    << "'. Available patches: "
+                    << fluidMesh.poly().boundary().names()
                     << exit(FatalError);
             }
-            const label localFullCode = it();
-            const label localFullF = mag(localFullCode) - 1;
-            const bool fullProcFlip = (localFullCode < 0);
-
-            fluidToFullFace_[ff] = localFullF;
-            fluidFaceFlipped_[ff] = (fProcFlip != gRegFlip) != fullProcFlip;
         }
-    }
-
-    // Build inverse cell map and validate
-    fullToFluidCell_.setSize(mesh.nCells(), -1);
-    forAll(fluidToFullCell_, fc)
-    {
-        const label fullC = fluidToFullCell_[fc];
-        if (fullC < 0 || fullC >= mesh.nCells() || isSolid_[fullC])
+        else
         {
-            FatalErrorInFunction
-                << "Invalid fluid->full cell map at fluid cell " << fc
-                << " -> full cell " << fullC << exit(FatalError);
-        }
-        fullToFluidCell_[fullC] = fc;
-    }
-
-    label nSolidTot = 0;
-    forAll(isSolid_, c)
-    {
-        if (isSolid_[c])
-        {
-            nSolidTot++;
-        }
-    }
-    reduce(nSolidTot, sumOp<label>());
-
-    fluidInterfacePatchID_ =
-        fluidMesh.boundary().findIndex(interfacePatchName_);
-    fullToFluidIface_.setSize(mesh.nFaces(), -1);
-    if (fluidInterfacePatchID_ == -1)
-    {
-        if (nSolidTot > 0)
-        {
-            FatalErrorInFunction
-                << "Interface patch '" << interfacePatchName_
-                << "' not found on region '" << fluidRegionName_
-                << "'. Available patches: "
-                << fluidMesh.poly().boundary().names()
-                << exit(FatalError);
-        }
-    }
-    else
-    {
-        const polyPatch& ifPatch =
-            fluidMesh.poly().boundary()[fluidInterfacePatchID_];
-        forAll(ifPatch, lf)
-        {
-            const label ff = ifPatch.start() + lf;
-            const label fullF = fluidToFullFace_[ff];
-            if (fullF >= 0 && fullF < mesh.nFaces())
+            const polyPatch& ifPatch =
+                fluidMesh.poly().boundary()[fv.interfacePatchID];
+            forAll(ifPatch, lf)
             {
-                fullToFluidIface_[fullF] = lf;
+                const label ff = ifPatch.start() + lf;
+                const label fullF = fv.fluidToFullFace[ff];
+                if (fullF >= 0 && fullF < mesh.nFaces())
+                {
+                    fv.fullToFluidIface[fullF] = lf;
+                }
             }
         }
     }
 
-    // Per-face contact resistance from faceZones and cellZone pairs
+    // 2. Per-face contact resistance from faceZones and cellZone pairs
     const scalar uniformRc =
         solidProperties_.lookupOrDefault<scalar>
         (
@@ -430,51 +466,60 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             label localMatched = 0;
             if (fzID != -1)
             {
-                const labelList& faces = mesh.faceZones()[fzID];
-                localMatched = faces.size();
-                forAll(faces, i)
+                const labelList& fzFaces = mesh.faceZones()[fzID];
+                forAll(fzFaces, k)
                 {
-                    faceZoneRc[faces[i]] = max(faceZoneRc[faces[i]], rcVal);
+                    faceZoneRc[fzFaces[k]] = max(faceZoneRc[fzFaces[k]], rcVal);
                 }
+                localMatched = fzFaces.size();
             }
-            const label nMatched = returnReduce(localMatched, sumOp<label>());
+            const label globalMatched =
+                returnReduce(localMatched, sumOp<label>());
+            if (globalMatched == 0)
+            {
+                FatalIOErrorInFunction(rcDict)
+                    << "contactResistance faceZone '" << fzName
+                    << "' not found or empty." << exit(FatalIOError);
+            }
             Info<< typeName << ": contactResistance faceZone '" << fzName
-                << "' Rc=" << rcVal << " m^2 K/W (" << nMatched << " faces)"
-                << endl;
+                << "' = " << rcVal << " m^2*K/W (" << globalMatched
+                << " faces)" << endl;
         }
     }
 
-    DynamicList<ZonePairRc> zpList;
+    DynamicList<ZonePairRc> pairRcList;
     if (solidProperties_.found("zonePairContactResistance"))
     {
         const dictionary& zpDict =
             solidProperties_.subDict("zonePairContactResistance");
         forAllConstIter(dictionary, zpDict, iter)
         {
-            const dictionary& sub = iter().dict();
-            const word zA(sub.lookup<word>("zoneA"));
-            const word zB(sub.lookup<word>("zoneB"));
-            const scalar rcVal(sub.lookup<scalar>("Rc"));
-            const label tA = findZoneTag(zA);
-            const label tB = findZoneTag(zB);
-            if (tA == -2 || tB == -2)
+            const dictionary& entry = iter().dict();
+            const word zA(entry.lookup<word>("zoneA"));
+            const word zB(entry.lookup<word>("zoneB"));
+            const scalar rcVal(entry.lookup<scalar>("Rc"));
+            const label tagA = findZoneTag(zA);
+            const label tagB = findZoneTag(zB);
+            if (tagA == -2 || tagB == -2)
             {
-                WarningInFunction
-                    << "zonePairContactResistance entry '" << iter().keyword()
-                    << "' references unknown zone ('" << zA << "', '" << zB
-                    << "'); ignoring." << endl;
-                continue;
+                FatalIOErrorInFunction(entry)
+                    << "Unknown zone in zonePairContactResistance '"
+                    << iter().keyword() << "': (" << zA << ", " << zB << ")."
+                    << exit(FatalIOError);
             }
-            zpList.append(ZonePairRc{tA, tB, rcVal});
+            ZonePairRc rec;
+            rec.tagA = tagA;
+            rec.tagB = tagB;
+            rec.Rc = rcVal;
+            pairRcList.append(rec);
             Info<< typeName << ": zonePairContactResistance '"
                 << iter().keyword() << "' (" << zA << " <-> " << zB
-                << ") Rc=" << rcVal << " m^2 K/W" << endl;
+                << ") = " << rcVal << " m^2*K/W" << endl;
         }
     }
-    zonePairRcs_.transfer(zpList);
+    zonePairRcs_.transfer(pairRcList);
 
-    // Precompute internal interfaces, contact resistances, non-ortho mask,
-    // and anisotropic tangential cross-diffusion vectors
+    // 3. Identify internal solid-fluid, solid-solid contact, and aniso faces
     const labelUList& own = mesh.owner();
     const labelUList& nei = mesh.neighbour();
     const vectorField& C = mesh.C().primitiveField();
@@ -483,10 +528,16 @@ void Foam::solvers::monolithicEnergy::initAddressing()
     const scalarField& magSf = mesh.magSf().primitiveField();
     const scalarField& w = mesh.weights().primitiveField();
 
-    DynamicList<InterfaceFace> ifaces;
+    nonOrthoMask_.setSize(mesh.nInternalFaces(), false);
+    nonOrthoMaskBoundary_.setSize
+    (
+        mesh.nFaces() - mesh.nInternalFaces(),
+        false
+    );
+
+    List<DynamicList<InterfaceFace>> ifacesByReg(fluidViews_.size());
     DynamicList<SolidContactFace> solidContacts;
     DynamicList<AnisoCrossFace> anisoCross;
-    nonOrthoMask_.setSize(mesh.nInternalFaces(), false);
 
     for (label fi = 0; fi < mesh.nInternalFaces(); ++fi)
     {
@@ -496,38 +547,43 @@ void Foam::solvers::monolithicEnergy::initAddressing()
 
         if (isSolid_[o] != isSolid_[n])
         {
+            const label fCell = isSolid_[o] ? n : o;
+            const label sCell = isSolid_[o] ? o : n;
+            const label ri = cellFluidRegion_[fCell];
+            if (ri < 0)
+            {
+                FatalErrorInFunction
+                    << "Fluid cell " << fCell << " on internal face " << fi
+                    << " does not belong to any configured fluidRegion."
+                    << exit(FatalError);
+            }
+            const FluidRegionView& fv = fluidViews_[ri];
+            const label flLf = fv.fullToFluidIface[fi];
+            if (flLf == -1)
+            {
+                FatalErrorInFunction
+                    << "Solid-fluid internal face " << fi
+                    << " not found in patch '" << fv.interfacePatchName
+                    << "' of region '" << fv.name << "'." << exit(FatalError);
+            }
+
             InterfaceFace rec;
             rec.fullFacei = fi;
-            rec.fluidLocalFacei = fullToFluidIface_[fi];
+            rec.fluidLocalFacei = flLf;
+            rec.fluidCelli = fCell;
+            rec.solidCelli = sCell;
             rec.fluidIsOwner = !isSolid_[o];
-            rec.fluidCelli = rec.fluidIsOwner ? o : n;
-            rec.solidCelli = rec.fluidIsOwner ? n : o;
-
-            rec.deltaF =
-                max(mag((Cf[fi] - C[rec.fluidCelli]) & nf), scalar(1e-12));
-            rec.deltaS =
-                max(mag((C[rec.solidCelli] - Cf[fi]) & nf), scalar(1e-12));
+            rec.deltaF = max(mag((Cf[fi] - C[fCell]) & nf), scalar(1e-12));
+            rec.deltaS = max(mag((Cf[fi] - C[sCell]) & nf), scalar(1e-12));
             rec.kappaSNormal =
-                monolithicCHT::normalConductivity
-                (
-                    kappaSolidVec_[rec.solidCelli],
-                    nf
-                );
+                monolithicCHT::normalConductivity(kappaSolid_[sCell], nf);
             rec.Rc = max
             (
                 max(uniformRc, faceZoneRc[fi]),
                 lookupPairRc(solidZoneTag_[o], solidZoneTag_[n])
             );
+            ifacesByReg[ri].append(rec);
 
-            if (rec.fluidLocalFacei == -1)
-            {
-                FatalErrorInFunction
-                    << "Solid-fluid internal face " << fi
-                    << " has no matching face on fluid patch '"
-                    << interfacePatchName_ << "'" << exit(FatalError);
-            }
-
-            ifaces.append(rec);
             if (interfaceNonOrthoMask_)
             {
                 nonOrthoMask_[fi] = true;
@@ -536,15 +592,14 @@ void Foam::solvers::monolithicEnergy::initAddressing()
         else if (isSolid_[o] && isSolid_[n])
         {
             const scalar ko =
-                monolithicCHT::normalConductivity(kappaSolidVec_[o], nf);
+                monolithicCHT::normalConductivity(kappaSolid_[o], nf);
             const scalar kn =
-                monolithicCHT::normalConductivity(kappaSolidVec_[n], nf);
+                monolithicCHT::normalConductivity(kappaSolid_[n], nf);
             const scalar rc = max
             (
                 faceZoneRc[fi],
                 lookupPairRc(solidZoneTag_[o], solidZoneTag_[n])
             );
-
             if (rc > 0)
             {
                 SolidContactFace sc;
@@ -569,26 +624,25 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             if (hasAnisoSolid_ && !nonOrthoMask_[fi])
             {
                 const vector tOwn =
-                    monolithicCHT::anisoTangentialVector(kappaSolidVec_[o], nf);
+                    monolithicCHT::anisoTangentialVector(kappaSolid_[o], nf);
                 const vector tNei =
-                    monolithicCHT::anisoTangentialVector(kappaSolidVec_[n], nf);
+                    monolithicCHT::anisoTangentialVector(kappaSolid_[n], nf);
                 const vector tK = w[fi]*tOwn + (scalar(1) - w[fi])*tNei;
                 if (mag(tK) > 1e-12)
                 {
-                    anisoCross.append(AnisoCrossFace{fi, tK});
+                    AnisoCrossFace ac;
+                    ac.fullFacei = fi;
+                    ac.tK = tK;
+                    anisoCross.append(ac);
                 }
             }
         }
     }
-    ifaceFaces_.transfer(ifaces);
     solidContactFaces_.transfer(solidContacts);
     anisoCrossFaces_.transfer(anisoCross);
 
-    // Precompute coupled (processor) boundary solid-fluid & solid-solid faces
-    const label nBndFaces = mesh.nFaces() - mesh.nInternalFaces();
-    nonOrthoMaskBoundary_.setSize(nBndFaces, false);
-
-    DynamicList<ProcInterfaceFace> procIfaces;
+    // 4. Identify processor-crossing solid-fluid and solid-solid faces
+    List<DynamicList<ProcInterfaceFace>> procIfacesByReg(fluidViews_.size());
     DynamicList<ProcSolidFace> procSolids;
 
     if (Pstream::parRun())
@@ -596,8 +650,11 @@ void Foam::solvers::monolithicEnergy::initAddressing()
         boolList neiIsSolid;
         syncTools::swapBoundaryCellList(mesh, isSolid_, neiIsSolid);
 
-        vectorField neiKappaVec;
-        syncTools::swapBoundaryCellList(mesh, kappaSolidVec_, neiKappaVec);
+        labelList neiFluidReg;
+        syncTools::swapBoundaryCellList(mesh, cellFluidRegion_, neiFluidReg);
+
+        symmTensorField neiKappa;
+        syncTools::swapBoundaryCellList(mesh, kappaSolid_, neiKappa);
 
         labelList neiZoneTag;
         syncTools::swapBoundaryCellList(mesh, solidZoneTag_, neiZoneTag);
@@ -632,42 +689,44 @@ void Foam::solvers::monolithicEnergy::initAddressing()
 
                 if (ownSol != neiSol)
                 {
+                    const bool ownerIsFluid = !ownSol;
+                    const label ri =
+                        ownerIsFluid ? cellFluidRegion_[o] : neiFluidReg[bfi];
+                    if (ri < 0)
+                    {
+                        FatalErrorInFunction
+                            << "Processor-crossing face " << fullF
+                            << " has unmapped fluid cell." << exit(FatalError);
+                    }
+                    const FluidRegionView& fv = fluidViews_[ri];
+
                     ProcInterfaceFace rec;
                     rec.patchi = pi;
                     rec.localFacei = lf;
                     rec.fullFacei = fullF;
                     rec.bfi = bfi;
                     rec.ownerCelli = o;
-                    rec.ownerIsFluid = !ownSol;
+                    rec.ownerIsFluid = ownerIsFluid;
                     rec.fluidLocalFacei =
-                        rec.ownerIsFluid ? fullToFluidIface_[fullF] : -1;
+                        ownerIsFluid ? fv.fullToFluidIface[fullF] : -1;
 
                     const scalar dOwn =
                         max(mag((pCf[lf] - C[o]) & nf), scalar(1e-12));
                     const scalar dNei =
                         max(mag((neiC[bfi] - pCf[lf]) & nf), scalar(1e-12));
-                    rec.deltaF = rec.ownerIsFluid ? dOwn : dNei;
-                    rec.deltaS = rec.ownerIsFluid ? dNei : dOwn;
-                    const vector kSolidV =
-                        rec.ownerIsFluid ? neiKappaVec[bfi] : kappaSolidVec_[o];
+                    rec.deltaF = ownerIsFluid ? dOwn : dNei;
+                    rec.deltaS = ownerIsFluid ? dNei : dOwn;
+                    const symmTensor kSolidT =
+                        ownerIsFluid ? neiKappa[bfi] : kappaSolid_[o];
                     rec.kappaSNormal =
-                        monolithicCHT::normalConductivity(kSolidV, nf);
+                        monolithicCHT::normalConductivity(kSolidT, nf);
                     rec.Rc = max
                     (
                         max(uniformRc, faceZoneRc[fullF]),
                         lookupPairRc(solidZoneTag_[o], neiZoneTag[bfi])
                     );
 
-                    if (rec.ownerIsFluid && rec.fluidLocalFacei == -1)
-                    {
-                        FatalErrorInFunction
-                            << "Coupled solid-fluid face " << fullF
-                            << " on rank " << Pstream::myProcNo()
-                            << " has no matching face on fluid patch '"
-                            << interfacePatchName_ << "'" << exit(FatalError);
-                    }
-
-                    procIfaces.append(rec);
+                    procIfacesByReg[ri].append(rec);
                     if (interfaceNonOrthoMask_)
                     {
                         nonOrthoMaskBoundary_[bfi] = true;
@@ -676,17 +735,9 @@ void Foam::solvers::monolithicEnergy::initAddressing()
                 else if (ownSol && neiSol)
                 {
                     const scalar ko =
-                        monolithicCHT::normalConductivity
-                        (
-                            kappaSolidVec_[o],
-                            nf
-                        );
+                        monolithicCHT::normalConductivity(kappaSolid_[o], nf);
                     const scalar kn =
-                        monolithicCHT::normalConductivity
-                        (
-                            neiKappaVec[bfi],
-                            nf
-                        );
+                        monolithicCHT::normalConductivity(neiKappa[bfi], nf);
                     const scalar rc = max
                     (
                         faceZoneRc[fullF],
@@ -726,13 +777,13 @@ void Foam::solvers::monolithicEnergy::initAddressing()
                         const vector tOwn =
                             monolithicCHT::anisoTangentialVector
                             (
-                                kappaSolidVec_[o],
+                                kappaSolid_[o],
                                 nf
                             );
                         const vector tNei =
                             monolithicCHT::anisoTangentialVector
                             (
-                                neiKappaVec[bfi],
+                                neiKappa[bfi],
                                 nf
                             );
                         srec.tK = pw*tOwn + (scalar(1) - pw)*tNei;
@@ -743,26 +794,44 @@ void Foam::solvers::monolithicEnergy::initAddressing()
             }
         }
     }
-    procIfaceFaces_.transfer(procIfaces);
     procSolidFaces_.transfer(procSolids);
+
+    label nFluidTot = 0;
+    label nIntIfaceTot = 0;
+    label nProcIfaceTot = 0;
+    forAll(fluidViews_, ri)
+    {
+        fluidViews_[ri].ifaceFaces.transfer(ifacesByReg[ri]);
+        fluidViews_[ri].procIfaceFaces.transfer(procIfacesByReg[ri]);
+        nFluidTot += returnReduce
+        (
+            fluidViews_[ri].fluidToFullCell.size(),
+            sumOp<label>()
+        );
+        nIntIfaceTot += returnReduce
+        (
+            fluidViews_[ri].ifaceFaces.size(),
+            sumOp<label>()
+        );
+        nProcIfaceTot += returnReduce
+        (
+            fluidViews_[ri].procIfaceFaces.size(),
+            sumOp<label>()
+        )/2;
+    }
 
     forAll(shells_, si)
     {
         shells_[si].markDecoupledFaces(nonOrthoMask_, nonOrthoMaskBoundary_);
     }
 
-    const label nFluidTot =
-        returnReduce(fluidToFullCell_.size(), sumOp<label>());
-    const label nIntIfaceTot = returnReduce(ifaceFaces_.size(), sumOp<label>());
-    const label nProcIfaceTot =
-        returnReduce(procIfaceFaces_.size(), sumOp<label>())/2;
     const label nContactTot =
         returnReduce(solidContactFaces_.size(), sumOp<label>());
 
     Info<< typeName << ": mapped " << nFluidTot
-        << " fluid cells, " << nIntIfaceTot
-        << " local solid-fluid faces, and " << nProcIfaceTot
-        << " processor-crossing solid-fluid faces";
+        << " fluid cells across " << fluidViews_.size() << " fluid region(s), "
+        << nIntIfaceTot << " local solid-fluid faces, and "
+        << nProcIfaceTot << " processor-crossing solid-fluid faces";
     if (nContactTot > 0)
     {
         Info<< ", " << nContactTot << " solid-solid contact faces";

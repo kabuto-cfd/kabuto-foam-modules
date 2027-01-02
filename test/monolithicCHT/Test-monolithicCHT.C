@@ -19,6 +19,7 @@ Description
 #include "monolithicInterfaceMath.H"
 #include "IOstreams.H"
 #include "monolithicShellMath.H"
+#include "mathematicalConstants.H"
 
 using namespace Foam;
 using namespace Foam::monolithicCHT;
@@ -282,6 +283,58 @@ int main()
         const scalar qIn = (scalar(2)*0.04/0.02)*(420 - tOut);
         const scalar qOut = (10 + hRad)*(tOut - 300);
         checkNear("shell_outer_skin_balance", qIn, qOut, 1e-10);
+    }
+
+    // 8. Arbitrary rotated symmetric conductivity tensor
+    {
+        const scalar c30 = Foam::cos(constant::mathematical::pi/scalar(6));
+        const scalar s30 = Foam::sin(constant::mathematical::pi/scalar(6));
+        const symmTensor K30 =
+            rotatedKappaTensor
+            (
+                vector(100, 10, 5),
+                vector(c30, s30, 0),
+                vector(0, 0, 1)
+            );
+        checkNear
+        (
+            "rot30_Kxx",
+            K30.xx(),
+            100*c30*c30 + 10*s30*s30,
+            1e-12
+        );
+        checkNear
+        (
+            "rot30_Kyy",
+            K30.yy(),
+            100*s30*s30 + 10*c30*c30,
+            1e-12
+        );
+        checkNear
+        (
+            "rot30_Kxy",
+            K30.xy(),
+            (100 - 10)*c30*s30,
+            1e-12
+        );
+        checkNear("rot30_Kzz", K30.zz(), 5, 1e-12);
+        checkNear
+        (
+            "rot30_normal_x",
+            normalConductivity(K30, vector(1, 0, 0)),
+            K30.xx(),
+            1e-12
+        );
+        const vector tX = anisoTangentialVector(K30, vector(1, 0, 0));
+        checkNear("rot30_tX_x_zero", tX.x(), 0, 1e-12);
+        checkNear("rot30_tX_y_Kxy", tX.y(), K30.xy(), 1e-12);
+        checkBool("rot30_is_aniso", isAnisotropicTensor(K30), true);
+        checkBool
+        (
+            "iso_not_aniso",
+            isAnisotropicTensor(symmTensor(50, 0, 0, 50, 0, 50)),
+            false
+        );
     }
 
     if (nFailed > 0)

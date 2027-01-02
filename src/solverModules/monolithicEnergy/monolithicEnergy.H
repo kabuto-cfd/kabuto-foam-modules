@@ -230,13 +230,47 @@ class monolithicEnergy
             autoPtr<Function1<scalar>> func;
         };
 
+        //- Per-zone temperature-dependent conductivity, heat capacity, or
+        //  temperature-dependent heat source QofT(T) / qofT(T)
+        struct ZoneTempProperty
+        {
+            label zoneID;
+            symmTensor kappaBase;
+            autoPtr<Function1<scalar>> kappaFunc;
+            bool kappaIsMultiplier;
+            scalar rho;
+            autoPtr<Function1<scalar>> CvFunc;
+            scalar Vtot;
+            bool qTempIsTotalPower;
+            autoPtr<Function1<scalar>> qTempFunc;
+        };
+
+
+        //- Per-fluid-region addressing, interface records, and radiation state
+        struct FluidRegionView
+        {
+            word name;
+            word interfacePatchName;
+            label interfacePatchID;
+            labelList fluidToFullCell;
+            labelList fluidToFullFace;
+            boolList fluidFaceFlipped;
+            labelList fullToFluidIface;
+            List<InterfaceFace> ifaceFaces;
+            List<ProcInterfaceFace> procIfaceFaces;
+            autoPtr<radiationModel> radiationPtr;
+            bool radiationChecked;
+            bool radiationActive;
+            scalarField qrIface;
+        };
+
 
     // Private Data
 
         scalar maxDeltaT_;
 
         IOdictionary solidProperties_;
-        word fluidRegionName_;
+        wordList fluidRegionNames_;
         word interfacePatchName_;
         bool includeKineticEnergy_;
         bool includeBuoyancyWork_;
@@ -252,6 +286,7 @@ class monolithicEnergy
         volScalarField kappaEff_;
         volScalarField rhoC_;
         volScalarField qVol_;
+        volScalarField qVolSp_;
         volScalarField Sfluid_;
         volScalarField qr_;
         volScalarField radSu_;
@@ -263,33 +298,26 @@ class monolithicEnergy
         surfaceScalarField kappaFace_;
 
         autoPtr<monolithicThermophysicalTransport> ttmAdapter_;
-        autoPtr<radiationModel> radiationPtr_;
-        bool radiationChecked_;
-        bool radiationActive_;
         bool rhoCInitialised_;
-        scalarField qrIface_;
         PtrList<monolithicShellRegion> shells_;
+        PtrList<FluidRegionView> fluidViews_;
 
         boolList isSolid_;
-        vectorField kappaSolidVec_;
+        labelList cellFluidRegion_;
+        symmTensorField kappaSolid_;
         scalarField rhoCSolid_;
         labelList solidZoneTag_;
         wordList solidZoneNames_;
         bool hasAnisoSolid_;
+        bool hasTempDepKappa_;
+        bool hasTempDepRhoC_;
         PtrList<ZoneHeatSource> heatSources_;
+        PtrList<ZoneTempProperty> tempProps_;
 
         bool addressingReady_;
-        label fluidInterfacePatchID_;
-        labelList fluidToFullCell_;
-        labelList fullToFluidCell_;
-        labelList fluidToFullFace_;
-        boolList fluidFaceFlipped_;
-        labelList fullToFluidIface_;
 
-        List<InterfaceFace> ifaceFaces_;
         List<SolidContactFace> solidContactFaces_;
         List<AnisoCrossFace> anisoCrossFaces_;
-        List<ProcInterfaceFace> procIfaceFaces_;
         List<ProcSolidFace> procSolidFaces_;
         List<ZonePairRc> zonePairRcs_;
 
@@ -324,7 +352,10 @@ class monolithicEnergy
         //- Run radiationModel::correct() and map volumetric/interface qr terms
         void updateRadiation();
 
-        //- Evaluate time-varying Function1 heat sources Q(t)/q(t) into qVol_
+        //- Evaluate temperature-dependent kappa(T) and Cv(T) into solid fields
+        void updateSolidProperties();
+
+        //- Evaluate time- and temperature-dependent heat sources into qVol_
         void updateHeatSources();
 
         //- Refresh kappaEff_, kappaFace_, phi_, phiCp_, and Sfluid_
