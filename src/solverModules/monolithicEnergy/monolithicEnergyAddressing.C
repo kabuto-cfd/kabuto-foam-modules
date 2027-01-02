@@ -369,27 +369,43 @@ void Foam::solvers::monolithicEnergy::initAddressing()
         fullToFluidCell_[fullC] = fc;
     }
 
+    label nSolidTot = 0;
+    forAll(isSolid_, c)
+    {
+        if (isSolid_[c])
+        {
+            nSolidTot++;
+        }
+    }
+    reduce(nSolidTot, sumOp<label>());
+
     fluidInterfacePatchID_ =
         fluidMesh.boundary().findIndex(interfacePatchName_);
+    fullToFluidIface_.setSize(mesh.nFaces(), -1);
     if (fluidInterfacePatchID_ == -1)
     {
-        FatalErrorInFunction
-            << "Interface patch '" << interfacePatchName_
-            << "' not found on region '" << fluidRegionName_
-            << "'. Available patches: " << fluidMesh.poly().boundary().names()
-            << exit(FatalError);
-    }
-
-    fullToFluidIface_.setSize(mesh.nFaces(), -1);
-    const polyPatch& ifPatch =
-        fluidMesh.poly().boundary()[fluidInterfacePatchID_];
-    forAll(ifPatch, lf)
-    {
-        const label ff = ifPatch.start() + lf;
-        const label fullF = fluidToFullFace_[ff];
-        if (fullF >= 0 && fullF < mesh.nFaces())
+        if (nSolidTot > 0)
         {
-            fullToFluidIface_[fullF] = lf;
+            FatalErrorInFunction
+                << "Interface patch '" << interfacePatchName_
+                << "' not found on region '" << fluidRegionName_
+                << "'. Available patches: "
+                << fluidMesh.poly().boundary().names()
+                << exit(FatalError);
+        }
+    }
+    else
+    {
+        const polyPatch& ifPatch =
+            fluidMesh.poly().boundary()[fluidInterfacePatchID_];
+        forAll(ifPatch, lf)
+        {
+            const label ff = ifPatch.start() + lf;
+            const label fullF = fluidToFullFace_[ff];
+            if (fullF >= 0 && fullF < mesh.nFaces())
+            {
+                fullToFluidIface_[fullF] = lf;
+            }
         }
     }
 

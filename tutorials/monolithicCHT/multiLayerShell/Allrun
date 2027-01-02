@@ -1,0 +1,53 @@
+#!/bin/sh
+set -e
+cd "${0%/*}" || exit 1
+
+run_serial() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        foamMultiRun > log.foamMultiRun 2>&1
+    )
+}
+
+run_par2() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        decomposePar -force > log.decomposePar 2>&1
+        prepMonolithicCHT -decomposeMap > log.prepMonolithicCHT.map 2>&1
+        cp system/decomposeParDict system/decomposeParDict.orig
+        cp system/fluid/decomposeParDict system/decomposeParDict
+        decomposePar -region fluid > log.decomposePar.fluid 2>&1
+        mv system/decomposeParDict.orig system/decomposeParDict
+        mpirun --oversubscribe -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1
+    )
+}
+
+run_transient_restart() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        foamMultiRun > log.foamMultiRun.part1 2>&1
+        sed -i 's/^endTime         50;/endTime         100;/' system/controlDict
+        foamMultiRun > log.foamMultiRun.part2 2>&1
+    )
+}
+
+run_serial            vessel_3layer_conv_rad
+run_serial            vessel_2layer_fixedT
+run_serial            vessel_2layer_fixedFlux
+run_serial            vessel_2layer_lateral
+run_par2              vessel_2layer_par2
+run_transient_restart vessel_2layer_transient
+
+python3 check.py

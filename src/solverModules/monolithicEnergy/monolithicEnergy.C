@@ -379,23 +379,48 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     addressingReady_(false),
     fluidInterfacePatchID_(-1)
 {
-    const dictionary& defDict = solidProperties_.subDict("default");
-    const scalar defRho = defDict.lookupOrDefault<scalar>("rho", 2000);
-    const scalar defCv = defDict.lookupOrDefault<scalar>("Cv", 1000);
-    if (!defDict.found("kappa") && !defDict.found("Kappa"))
+    const bool hasShells =
+        solidProperties_.found("shells")
+     && !solidProperties_.subDict("shells").empty();
+    const wordList solidZones
+    (
+        solidProperties_.lookupOrDefault<wordList>("solidZones", wordList())
+    );
+    if (solidZones.empty() && !hasShells)
     {
-        FatalIOErrorInFunction(defDict)
-            << "solidProperties::default must specify either 'kappa' or "
-            << "'Kappa'." << exit(FatalIOError);
+        FatalIOErrorInFunction(solidProperties_)
+            << "solidProperties must specify at least one solidZone or "
+            << "one shell entry." << exit(FatalIOError);
     }
-    const vector defKappaVec =
-        readKappaVector(defDict, vector(10, 10, 10), hasAnisoSolid_);
+
+    scalar defRho = 2000;
+    scalar defCv = 1000;
+    vector defKappaVec(10, 10, 10);
+    if (solidProperties_.found("default"))
+    {
+        const dictionary& defDict = solidProperties_.subDict("default");
+        defRho = defDict.lookupOrDefault<scalar>("rho", 2000);
+        defCv = defDict.lookupOrDefault<scalar>("Cv", 1000);
+        if (!defDict.found("kappa") && !defDict.found("Kappa"))
+        {
+            FatalIOErrorInFunction(defDict)
+                << "solidProperties::default must specify either 'kappa' or "
+                << "'Kappa'." << exit(FatalIOError);
+        }
+        defKappaVec =
+            readKappaVector(defDict, vector(10, 10, 10), hasAnisoSolid_);
+    }
+    else if (!solidZones.empty())
+    {
+        FatalIOErrorInFunction(solidProperties_)
+            << "solidProperties::default is required when solidZones is "
+            << "non-empty." << exit(FatalIOError);
+    }
 
     kappaSolidVec_ = defKappaVec;
     rhoCSolid_ = defRho*defCv;
 
     DynamicList<word> tagNames;
-    const wordList solidZones(solidProperties_.lookup<wordList>("solidZones"));
     forAll(solidZones, zi)
     {
         const word& zName = solidZones[zi];

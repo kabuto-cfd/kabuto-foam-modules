@@ -253,6 +253,35 @@ int main()
             analyticalFinTemperature(0, 0.1, 350, 300, 20, kPar, 0.001),
             350
         );
+
+        const scalar gInter =
+            shellInterlayerConductance(area, 0.002, 16, 0.02, 0.04, 0.001);
+        checkNear
+        (
+            "shell_interlayer_conductance",
+            gInter,
+            area/(0.001/16 + 0.001 + 0.01/0.04)
+        );
+        checkNear
+        (
+            "shell_fixed_temp_conductance",
+            shellFixedTempConductance(area, 0.002, 16),
+            area/(0.001/16)
+        );
+        const scalar sigma = 5.670374419e-8;
+        const scalar hRad = shellRadiativeHtc(0.8, sigma, 400, 300);
+        checkNear
+        (
+            "shell_radiative_htc_exact_q",
+            hRad*(scalar(400) - scalar(300)),
+            scalar(0.8)*sigma*(pow(scalar(400), 4) - pow(scalar(300), 4)),
+            1e-10
+        );
+        const scalar tOut =
+            shellOuterWallTemperature(420, 0.02, 0.04, 10, 300, hRad, 300);
+        const scalar qIn = (scalar(2)*0.04/0.02)*(420 - tOut);
+        const scalar qOut = (10 + hRad)*(tOut - 300);
+        checkNear("shell_outer_skin_balance", qIn, qOut, 1e-10);
     }
 
     if (nFailed > 0)
