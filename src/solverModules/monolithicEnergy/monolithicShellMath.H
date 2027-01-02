@@ -19,9 +19,11 @@ License
     with it.  If not, see <http://www.gnu.org/licenses/>.
 
 Description
-    Pure inline scalar helpers for 0-thickness thin-shell thermal conduction
-    (through-plane series conductance, in-plane surface-FV edge conductance,
-    inner skin temperature reconstruction, and analytical 1D fin reference).
+    Pure inline scalar helpers for single- and multi-layer 0-thickness
+    thin-shell thermal conduction (through-plane series conductance,
+    interlayer conductance, outer boundary conditions including external
+    radiation, in-plane surface-FV edge conductance, inner/outer skin
+    temperature reconstruction, and analytical 1D fin reference).
 
 \*---------------------------------------------------------------------------*/
 
@@ -38,7 +40,7 @@ namespace monolithicCHT
 {
 
 //- Thermal conductance [W/K] between a 3D cell centre and the mid-plane of a
-//  thin shell of thickness d and normal conductivity kappaNormal:
+//  thin shell layer of thickness d and normal conductivity kappaNormal:
 //      G = A / (deltaCell/kappaCell + Rc + d/(2*kappaNormal))
 inline scalar shellSideConductance
 (
@@ -59,9 +61,46 @@ inline scalar shellSideConductance
 }
 
 
-//- Thermal conductance [W/K] between a thin-shell mid-plane and an external
-//  convective ambient with heat transfer coefficient h [W/(m^2 K)]:
-//      G_ext = A / (1/h + d/(2*kappaNormal))   (0 when h <= 0)
+//- Through-plane thermal conductance [W/K] between two adjacent shell layers:
+//      G = A / (dA/(2*kNormA) + Rc + dB/(2*kNormB))
+inline scalar shellInterlayerConductance
+(
+    const scalar area,
+    const scalar dA,
+    const scalar kNormA,
+    const scalar dB,
+    const scalar kNormB,
+    const scalar Rc
+)
+{
+    const scalar rA =
+        scalar(0.5)*max(dA, scalar(0))/max(kNormA, scalar(1e-30));
+    const scalar rB =
+        scalar(0.5)*max(dB, scalar(0))/max(kNormB, scalar(1e-30));
+    const scalar rTot = rA + max(Rc, scalar(0)) + rB;
+    return max(area, scalar(0))/max(rTot, scalar(1e-30));
+}
+
+
+//- Thermal conductance [W/K] between the outermost shell layer mid-plane and
+//  a prescribed fixed outer surface temperature:
+//      G = A / (dOuter/(2*kNormOuter))
+inline scalar shellFixedTempConductance
+(
+    const scalar area,
+    const scalar dOuter,
+    const scalar kNormOuter
+)
+{
+    const scalar rHalf =
+        scalar(0.5)*max(dOuter, scalar(0))/max(kNormOuter, scalar(1e-30));
+    return max(area, scalar(0))/max(rHalf, scalar(1e-30));
+}
+
+
+//- Thermal conductance [W/K] between a thin-shell outer layer mid-plane and
+//  an external convective/radiative environment with total HTC hTot:
+//      G_ext = A / (1/hTot + d/(2*kappaNormal))   (0 when hTot <= 0)
 inline scalar shellExteriorConductance
 (
     const scalar area,
@@ -78,6 +117,53 @@ inline scalar shellExteriorConductance
     const scalar kN = max(kappaNormal, scalar(1e-30));
     const scalar rTot = scalar(1)/hExt + scalar(0.5)*dS/kN;
     return max(area, scalar(0))/max(rTot, scalar(1e-30));
+}
+
+
+//- Exact secant radiative heat transfer coefficient [W/(m^2 K)]:
+//      hRad = emissivity * sigmaSB * (Tout^2 + Trad^2) * (Tout + Trad)
+//  so hRad*(Tout - Trad) == emissivity*sigmaSB*(Tout^4 - Trad^4) identically.
+inline scalar shellRadiativeHtc
+(
+    const scalar emissivity,
+    const scalar sigmaSB,
+    const scalar Tout,
+    const scalar Trad
+)
+{
+    if (emissivity <= 0)
+    {
+        return 0;
+    }
+    const scalar to = max(Tout, scalar(1));
+    const scalar tr = max(Trad, scalar(1));
+    return emissivity*sigmaSB*(to*to + tr*tr)*(to + tr);
+}
+
+
+//- Outer skin temperature [K] of the outermost shell layer under combined
+//  external convection (hConv, Ta) and radiation (hRad, Trad)
+inline scalar shellOuterWallTemperature
+(
+    const scalar Tshell,
+    const scalar dOuter,
+    const scalar kNormOuter,
+    const scalar hConv,
+    const scalar Ta,
+    const scalar hRad,
+    const scalar Trad
+)
+{
+    const scalar hC = max(hConv, scalar(0));
+    const scalar hR = max(hRad, scalar(0));
+    const scalar rHalf =
+        scalar(0.5)*max(dOuter, scalar(0))/max(kNormOuter, scalar(1e-30));
+    if (rHalf <= scalar(1e-30))
+    {
+        return Tshell;
+    }
+    const scalar gHalf = scalar(1)/rHalf;
+    return (gHalf*Tshell + hC*Ta + hR*Trad)/max(gHalf + hC + hR, scalar(1e-30));
 }
 
 

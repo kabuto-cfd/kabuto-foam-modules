@@ -22,31 +22,33 @@ Class
     Foam::solvers::monolithicShellRegion
 
 Description
-    Zero-thickness thin-shell thermal conduction model coupled to
-    solvers::monolithicEnergy on region0.
+    Single- or multi-layer zero-thickness thin-shell thermal conduction model
+    coupled to solvers::monolithicEnergy on region0.
 
-    Solves the 2D surface finite-volume energy equation along a boundary
-    patch (e.g. thin sheet-metal enclosure wall or heat spreader) or an
-    internal faceZone (e.g. 0-thickness thin baffle or flexible PCB):
+    Supports both exterior boundary shells (`patch`: e.g. thin stainless-steel
+    vessel wall + outer insulation + external convection/radiation/fixed T/flux)
+    and internal 0-thickness baffles (`faceZone`: e.g. multi-layer PCB or
+    thermal spreader separating two 3D sides).
 
-        d * rho * Cv * A_i * dTs_i/dt
-      - sum_{j} G_ij * (Ts_j - Ts_i)
-      = Q_i
-      + G_1,i * (T_1,i - Ts_i)
-      + G_2,i * (T_2,i - Ts_i)
-      + sum_{e in edgeFixedT} g_{i,e} * (T_edge - Ts_i)
+    For each layer l in [0, L-1] and face i in [0, N-1]:
 
-    Features:
-      - In-plane conduction around arbitrary curved/folded 3D polyhedral
-        faces and T-junctions (star-mesh transform).
-      - Through-thickness half-thickness series resistance d/(2*kappaNormal)
-        and optional contact resistance Rc on each coupled side.
-      - Transient shell thermal capacitance (Euler and BDF2 backward) and
-        time-varying Function1<scalar> Q(t) [W] or q(t) [W/m^2].
-      - Optional external convective cooling (h, Ta) on patch shells.
-      - Optional fixed-temperature perimeter edges (edgeFixedT subDict).
-      - Full MPI parallel support via processor-edge matching and Jacobi-PCG.
-      - Persistent IOField<scalar> (shellT_<name>) for restart and inspection.
+        d_l * rho_l * Cv_l * A_i * dTs_{l,i}/dt
+      - sum_{j} (kPar_l * d_l * gamma_ij) * (Ts_{l,j} - Ts_{l,i})
+      - G_{l,l-1,i} * (Ts_{l-1,i} - Ts_{l,i})
+      - G_{l,l+1,i} * (Ts_{l+1,i} - Ts_{l,i})
+      = Q_{l,i}
+      + (l == 0 ? G_{1,i}*(T_{1,i} - Ts_{0,i}) : 0)
+      + (l == L-1 ? G_{2,i}*(T_{2,i} - Ts_{L-1,i}) + Q_{ext,i} : 0)
+      + sum_{e in edgeFixedT} (kPar_l * d_l * gGeo_{i,e}) * (T_edge - Ts_{l,i})
+
+    Outer boundary conditions on `patch` shells (`outerBC` keyword):
+      - convection (default): `h`, `Ta`, plus optional `emissivity` and `Trad`
+        (all Function1<scalar> or constants; `h 0` + `emissivity 0` = adiabatic)
+      - adiabatic: zero heat flux on outermost skin
+      - fixedTemperature: prescribed `TExt` (Function1<scalar> [K]) on outer
+        skin
+      - fixedFlux: prescribed `qExt` [W/m^2] or `QExt` [W] (Function1<scalar>,
+        positive into shell) on outer skin
 
 SourceFiles
     monolithicShellRegion.C
@@ -78,20 +80,44 @@ class monolithicShellRegion
 {
     // Private Types
 
-        //- Local in-plane conductance link between two shell faces on this rank
+        //- Outer boundary condition mode for boundary-patch shells
+        enum OuterBCType
+        {
+            OUTER_CONVECTION,
+            OUTER_ADIABATIC,
+            OUTER_FIXED_TEMPERATURE,
+            OUTER_FIXED_FLUX
+        };
+
+        //- Properties of one through-thickness shell layer (0 = inner/owner)
+        struct ShellLayer
+        {
+            word name;
+            scalar thickness;
+            scalar kappa;
+            scalar kappaNormal;
+            scalar rho;
+            scalar Cv;
+            scalar RcInner;
+            autoPtr<Function1<scalar>> QFunc;
+            bool isTotalPower;
+        };
+
+        //- Purely geometric in-plane link between two local shell faces
+        //  (layer conductance = layer.kappa * layer.thickness * geoFactor)
         struct ShellLink
         {
             label faceA;
             label faceB;
-            scalar conductance;
+            scalar geoFactor;
         };
 
-        //- Processor-crossing in-plane conductance link to a remote shell face
+        //- Purely geometric processor-crossing in-plane link
         struct HaloLink
         {
             label localFace;
             label haloIndex;
-            scalar conductance;
+            scalar geoFactor;
         };
 
         //- Non-owner processor boundary face coupled to a remote shell face
@@ -114,20 +140,22 @@ class monolithicShellRegion
         label patchID_;
         label faceZoneID_;
 
-        scalar thickness_;
-        scalar kappa_;
-        scalar kappaNormal_;
-        scalar rho_;
-        scalar Cv_;
-        scalar hExt_;
-        scalar TaExt_;
-        scalar Rc_;
+        PtrList<ShellLayer> layers_;
+        scalar RcOuter_;
+
+        OuterBCType outerBCType_;
+        autoPtr<Function1<scalar>> hExtFunc_;
+        autoPtr<Function1<scalar>> TaExtFunc_;
+        scalar emissivityExt_;
+        autoPtr<Function1<scalar>> TradExtFunc_;
+        autoPtr<Function1<scalar>> TExtFunc_;
+        autoPtr<Function1<scalar>> qExtFunc_;
+        bool qExtIsTotalPower_;
+
         scalar relTol_;
         scalar absTol_;
         label maxIter_;
 
-        autoPtr<Function1<scalar>> QFunc_;
-        bool isTotalPower_;
         scalar Atot_;
         HashTable<scalar> edgeFixedT_;
 
@@ -144,15 +172,18 @@ class monolithicShellRegion
         //- Processor faces where the remote lower-rank proc owns the shell face
         List<RemoteCoupledSide> remoteSides_;
 
-        //- Shell temperature state (persisted for restart and post-processing)
-        IOField<scalar> Ts_;
+        //- Persistent per-layer temperature state (shellT_<name>[_<layer>])
+        PtrList<IOField<scalar>> layerT_;
+        //- Flattened state vectors of size nLayers * nFaces: idx = ell*n + i
+        scalarField Ts_;
         scalarField TsOld_;
         scalarField TsOldOld_;
+        scalarField ToutExt_;
         scalar deltaTOld_;
         bool hasOldOld_;
         label curTimeIndex_;
 
-        //- In-plane edge topology
+        //- Purely geometric in-plane edge topology
         List<ShellLink> localLinks_;
         List<HaloLink> haloLinks_;
         List<labelList> sendFaces_;
@@ -160,27 +191,47 @@ class monolithicShellRegion
         labelList haloOffsets_;
         label nHalo_;
 
-        //- Perimeter fixed-temperature edge conductances
-        scalarField edgeG_;
-        scalarField edgeGT_;
+        //- Perimeter fixed-temperature edge geometric factors
+        scalarField edgeGeo_;
+        scalarField edgeGeoT_;
 
-        //- Cached side conductances and temperatures from latest solve
+        //- Precomputed interlayer conductances [W/K]: (nLayers-1) * nFaces
+        scalarField Ginter_;
+
+        //- Cached side conductances, temperatures, and sources from last solve
         scalarField G1_;
         scalarField G2_;
         scalarField T1_;
         scalarField T2_;
+        scalarField QextFace_;
         scalarField Qface_;
 
 
     // Private Member Functions
 
+        //- Parse a single layer dictionary into a ShellLayer struct
+        ShellLayer* parseLayer
+        (
+            const dictionary& lDict,
+            const word& defaultName
+        ) const;
+
+        //- Read outer boundary condition settings for patch shells
+        void readOuterBC(const dictionary& dict);
+
         //- Build local shell face list and MPI processor ownership
         void buildFaces();
 
-        //- Build local and MPI processor-crossing in-plane edge links
+        //- Build purely geometric local and MPI processor-crossing edge links
         void buildEdgeTopology();
 
-        //- Exchange halo vector values across MPI ranks for PCG matvec
+        //- Precompute through-thickness interlayer conductances Ginter_
+        void buildInterlayerConductances();
+
+        //- Sync flattened Ts_ into persisted IOFields layerT_
+        void syncLayerIOFields();
+
+        //- Exchange multi-layer halo vector values across MPI ranks
         void exchangeHalo
         (
             const scalarField& localVec,
@@ -197,7 +248,7 @@ class monolithicShellRegion
             const vectorField& kappaSolidVec
         ) const;
 
-        //- Assemble side conductances G1, G2 and adjacent cell T1, T2
+        //- Assemble side conductances G1, G2, adjacent T1, T2, and heat sources
         void updateSideCoupling
         (
             const volScalarField& T,
@@ -208,7 +259,11 @@ class monolithicShellRegion
             scalarField& remoteT
         );
 
-        //- Solve SPD 2D shell linear system with Jacobi-preconditioned CG
+        //- Evaluate outer patch BC (convection+rad, fixedT, fixedFlux) into
+        //  G2_, T2_, and QextFace_ using current ToutExt_
+        void updateOuterPatchBC();
+
+        //- Solve SPD multi-layer shell linear system with Jacobi-PCG
         void solveLinearSystem
         (
             const scalarField& diag,
@@ -252,6 +307,12 @@ public:
         const word& name() const
         {
             return name_;
+        }
+
+        //- Return number of through-thickness layers
+        label nLayers() const
+        {
+            return layers_.size();
         }
 
         //- Return true if attached to a boundary patch (false for faceZone)

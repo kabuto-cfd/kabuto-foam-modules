@@ -88,7 +88,7 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
 
     const fvMesh& fluidMesh = runTime.lookupObject<fvMesh>(fluidRegionName_);
 
-    if (qrIface_.empty())
+    if (fluidInterfacePatchID_ != -1 && qrIface_.empty())
     {
         // Initialise fluid T and interface Tw before the first radiation sweep
         syncFluidThermo();
@@ -139,7 +139,42 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
     const volScalarField& fQr =
         fluidMesh.lookupObject<volScalarField>(qrName_);
 
-    // 2. Relaxed interfacial radiative heat flux qr on fluid_to_solid
+    // 2. Mirror outer fluid patch qr onto region0 qr_ so externalTemperature
+    //    BCs with "qr qr;" on region0 see the radiative flux unmodified
+    const polyBoundaryMesh& fBm = fluidMesh.poly().boundary();
+    const polyBoundaryMesh& fullBm = mesh.poly().boundary();
+    forAll(fBm, fpi)
+    {
+        if (fpi == fluidInterfacePatchID_ || fBm[fpi].coupled())
+        {
+            continue;
+        }
+        const label fullPi = fullBm.findIndex(fBm[fpi].name());
+        if (fullPi == -1)
+        {
+            continue;
+        }
+        const fvPatchScalarField& srcP = fQr.boundaryField()[fpi];
+        fvPatchScalarField& dstP = qr_.boundaryFieldRef()[fullPi];
+        const label startF = fBm[fpi].start();
+        const label startFull = fullBm[fullPi].start();
+        forAll(srcP, lf)
+        {
+            const label fullFace = fluidToFullFace_[startF + lf];
+            const label fullLf = fullFace - startFull;
+            if (fullLf >= 0 && fullLf < dstP.size())
+            {
+                dstP[fullLf] = srcP[lf];
+            }
+        }
+    }
+
+    if (fluidInterfacePatchID_ == -1)
+    {
+        return;
+    }
+
+    // 3. Relaxed interfacial radiative heat flux qr on fluid_to_solid
     const scalarField& fQrIface =
         fQr.boundaryField()[fluidInterfacePatchID_];
     if (qrIface_.size() != fQrIface.size())
@@ -155,7 +190,7 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
         }
     }
 
-    // 3. Inject interfacial qr into TEqn using exact harmonic weights:
+    // 4. Inject interfacial qr into TEqn using exact harmonic weights:
     //    wF = gF/(gF + gSeff), wS = 1 - wF (exact global energy conservation)
     const thermophysicalTransportModel& fTTM =
         fluidMesh.lookupType<thermophysicalTransportModel>();
@@ -295,36 +330,6 @@ void Foam::solvers::monolithicEnergy::updateRadiation()
                 const scalar dOwn = (wOwn*hRadA)/V[rec.ownerCelli];
                 spCells[rec.ownerCelli] -= dOwn;
                 suCells[rec.ownerCelli] += dOwn*Town;
-            }
-        }
-    }
-
-    // 5. Mirror outer fluid patch qr onto region0 qr_ so externalTemperature
-    //    BCs with "qr qr;" on region0 see the radiative flux unmodified
-    const polyBoundaryMesh& fBm = fluidMesh.poly().boundary();
-    const polyBoundaryMesh& fullBm = mesh.poly().boundary();
-    forAll(fBm, fpi)
-    {
-        if (fpi == fluidInterfacePatchID_ || fBm[fpi].coupled())
-        {
-            continue;
-        }
-        const label fullPi = fullBm.findIndex(fBm[fpi].name());
-        if (fullPi == -1)
-        {
-            continue;
-        }
-        const fvPatchScalarField& srcP = fQr.boundaryField()[fpi];
-        fvPatchScalarField& dstP = qr_.boundaryFieldRef()[fullPi];
-        const label startF = fBm[fpi].start();
-        const label startFull = fullBm[fullPi].start();
-        forAll(srcP, lf)
-        {
-            const label fullFace = fluidToFullFace_[startF + lf];
-            const label fullLf = fullFace - startFull;
-            if (fullLf >= 0 && fullLf < dstP.size())
-            {
-                dstP[fullLf] = srcP[lf];
             }
         }
     }

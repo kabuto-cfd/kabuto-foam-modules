@@ -1,0 +1,4 @@
+#!/bin/sh
+cd "${0%/*}" || exit 1
+rm -rf vessel_3layer_conv_rad vessel_2layer_fixedT vessel_2layer_fixedFlux \
+       vessel_2layer_lateral vessel_2layer_par2 vessel_2layer_transient

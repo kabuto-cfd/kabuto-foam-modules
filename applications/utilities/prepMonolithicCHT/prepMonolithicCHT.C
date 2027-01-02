@@ -223,7 +223,13 @@ int main(int argc, char *argv[])
     // ------------------------------------------------------------------
     // Mode 1: Extract fluid sub-mesh from region0
     // ------------------------------------------------------------------
-    const wordList solidZones(solidProps.lookup<wordList>("solidZones"));
+    const wordList solidZones
+    (
+        solidProps.lookupOrDefault<wordList>("solidZones", wordList())
+    );
+    const bool hasShells =
+        solidProps.found("shells")
+     && !solidProps.subDict("shells").empty();
 
     labelList region(mesh.nCells(), 0);
     label nSolid = 0;
@@ -253,11 +259,12 @@ int main(int argc, char *argv[])
     Info<< "prepMonolithicCHT: total cells = " << mesh.nCells()
         << ", fluid = " << nFluid << ", solid = " << nSolid << endl;
 
-    if (nFluid == 0 || nSolid == 0)
+    if (nFluid == 0 || (nSolid == 0 && !hasShells))
     {
         FatalErrorInFunction
-            << "Need both fluid and solid cells (fluid=" << nFluid
-            << ", solid=" << nSolid << ")" << exit(FatalError);
+            << "Need fluid cells and either solid cells or shells (fluid="
+            << nFluid << ", solid=" << nSolid
+            << ", hasShells=" << hasShells << ")" << exit(FatalError);
     }
 
     fvMeshSubset subsetter(mesh);
