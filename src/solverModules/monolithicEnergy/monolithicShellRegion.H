@@ -245,7 +245,7 @@ class monolithicShellRegion
             const vector& unitNormal,
             const boolList& isSolid,
             const scalarField& kappaEff,
-            const vectorField& kappaSolidVec
+            const symmTensorField& kappaSolid
         ) const;
 
         //- Assemble side conductances G1, G2, adjacent T1, T2, and heat sources
@@ -254,7 +254,7 @@ class monolithicShellRegion
             const volScalarField& T,
             const boolList& isSolid,
             const volScalarField& kappaEff,
-            const vectorField& kappaSolidVec,
+            const symmTensorField& kappaSolid,
             scalarField& remoteG,
             scalarField& remoteT
         );
@@ -276,7 +276,7 @@ class monolithicShellRegion
             const volScalarField& T,
             const boolList& isSolid,
             const volScalarField& kappaEff,
-            const vectorField& kappaSolidVec
+            const symmTensorField& kappaSolid
         );
 
 
@@ -345,7 +345,7 @@ public:
             const volScalarField& T,
             const boolList& isSolid,
             const volScalarField& kappaEff,
-            const vectorField& kappaSolidVec,
+            const symmTensorField& kappaSolid,
             volScalarField& shellSu,
             volScalarField& shellSp
         );
@@ -357,7 +357,7 @@ public:
             volScalarField& T,
             const boolList& isSolid,
             const volScalarField& kappaEff,
-            const vectorField& kappaSolidVec,
+            const symmTensorField& kappaSolid,
             const bool logSummary
         );
 
@@ -367,7 +367,7 @@ public:
             const volScalarField& T,
             const boolList& isSolid,
             const volScalarField& kappaEff,
-            const vectorField& kappaSolidVec
+            const symmTensorField& kappaSolid
         ) const;
 
 

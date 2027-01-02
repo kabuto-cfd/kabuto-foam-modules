@@ -24,11 +24,13 @@ Namespace
 Description
     Point-wise interface math helpers for monolithic conjugate heat transfer,
     unit-tested by test/monolithicCHT:
-      - isotropic and orthotropic diagonal-tensor normal conductivity kappa_n,
-      - tangential anisotropic cross-diffusion vector t_K = K*n - kappa_n*n,
+      - isotropic, axis-aligned orthotropic, and arbitrarily rotated full
+        symmetric-tensor normal conductivity kappa_n = n.(K.n),
+      - tangential anisotropic cross-diffusion vector t_K = K.n - kappa_n*n,
+      - local coordinate-system rotation K = R * diag(k1, k2, k3) * R^T,
       - distance-weighted harmonic conductivity interpolation,
       - exact series interface conductance Gf with optional contact resistance,
-      - interface wall temperature reconstruction,
+      - interface wall temperature reconstruction (with or without radiation),
       - high-contrast conductivity jump detection.
 
 SourceFiles
@@ -40,6 +42,7 @@ SourceFiles
 #define monolithicInterfaceMath_H
 
 #include "vector.H"
+#include "symmTensor.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -47,6 +50,57 @@ namespace Foam
 {
 namespace monolithicCHT
 {
+
+//- Convert a diagonal orthotropic conductivity vector K = (kx, ky, kz) into
+//  a symmetric tensor symmTensor(kx, 0, 0, ky, 0, kz).
+inline symmTensor diagKappaTensor(const vector& K)
+{
+    return symmTensor(K.x(), 0, 0, K.y(), 0, K.z());
+}
+
+
+//- Build a rotated symmetric conductivity tensor
+//      K = k1*(e1 x e1) + k2*(e2 x e2) + k3*(e3 x e3)
+//  from principal conductivities kLocal = (k1, k2, k3) and two non-collinear
+//  axis directions (e1In, e3In) defining an orthonormal right-handed triad.
+inline symmTensor rotatedKappaTensor
+(
+    const vector& kLocal,
+    const vector& e1In,
+    const vector& e3In
+)
+{
+    const scalar magE3 = mag(e3In);
+    const vector e3 = (magE3 > vSmall) ? (e3In/magE3) : vector(0, 0, 1);
+    vector e1Raw = e1In - (e1In & e3)*e3;
+    const scalar magE1 = mag(e1Raw);
+    const vector e1 = (magE1 > vSmall) ? (e1Raw/magE1) : vector(1, 0, 0);
+    const vector e2 = e3 ^ e1;
+    return kLocal.x()*sqr(e1) + kLocal.y()*sqr(e2) + kLocal.z()*sqr(e3);
+}
+
+
+//- Mean isotropic scalar conductivity tr(K)/3 [W/(m K)].
+inline scalar meanConductivity(const symmTensor& K)
+{
+    return tr(K)/scalar(3);
+}
+
+
+//- True when a symmetric conductivity tensor has off-diagonal components or
+//  unequal diagonal entries.
+inline bool isAnisotropicTensor(const symmTensor& K)
+{
+    const scalar scale = max(max(mag(K.xx()), mag(K.yy())), scalar(1));
+    const scalar tol = scalar(1e-12)*scale;
+    return
+        mag(K.xx() - K.yy()) > tol
+     || mag(K.xx() - K.zz()) > tol
+     || mag(K.xy()) > tol
+     || mag(K.xz()) > tol
+     || mag(K.yz()) > tol;
+}
+
 
 //- Normal component kappa_n = n . (K . n) [W/(m K)] for a diagonal
 //  orthotropic conductivity vector K = (kx, ky, kz) and unit face normal n.
@@ -59,6 +113,20 @@ inline scalar normalConductivity
 {
     const scalar kn = K.x()*sqr(n.x()) + K.y()*sqr(n.y()) + K.z()*sqr(n.z());
     return max(kn, kFloor);
+}
+
+
+//- Normal component kappa_n = n . (K . n) [W/(m K)] for an arbitrary
+//  symmetric conductivity tensor K and unit face normal n.
+inline scalar normalConductivity
+(
+    const symmTensor& K,
+    const vector& n,
+    const scalar kFloor = 1e-30
+)
+{
+    const vector Kn = K & n;
+    return max(n & Kn, kFloor);
 }
 
 
@@ -78,6 +146,20 @@ inline vector anisoTangentialVector
         (K.y() - kn)*n.y(),
         (K.z() - kn)*n.z()
     );
+}
+
+
+//- Tangential anisotropic conductivity vector t_K = K.n - (n.(K.n))*n [W/(m K)]
+//  for an arbitrary symmetric conductivity tensor K and unit normal n.
+inline vector anisoTangentialVector
+(
+    const symmTensor& K,
+    const vector& n
+)
+{
+    const vector Kn = K & n;
+    const scalar kn = n & Kn;
+    return Kn - kn*n;
 }
 
 

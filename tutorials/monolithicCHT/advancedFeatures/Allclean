@@ -1,0 +1,12 @@
+#!/bin/sh
+cd "${0%/*}" || exit 1
+rm -rf \
+    aniso_rot30_1d \
+    aniso_rot30_2d \
+    temp_dep_kappa \
+    temp_dep_qoft_cv \
+    multi_fluid_air_water \
+    multi_fluid_par2 \
+    mpi_cellweights_4p \
+    contact_facezones_auto \
+    __pycache__

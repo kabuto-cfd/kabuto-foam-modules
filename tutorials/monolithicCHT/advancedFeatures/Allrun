@@ -1,0 +1,63 @@
+#!/bin/sh
+set -e
+cd "${0%/*}" || exit 1
+
+run_serial() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        foamMultiRun > log.foamMultiRun 2>&1
+    )
+}
+
+run_multi_fluid_par2() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT > log.prepMonolithicCHT 2>&1
+        decomposePar -force > log.decomposePar 2>&1
+        prepMonolithicCHT -decomposeMap > log.prepMonolithicCHT.map 2>&1
+        cp system/decomposeParDict system/decomposeParDict.orig
+        for r in air water; do
+            cp "system/$r/decomposeParDict" system/decomposeParDict
+            decomposePar -region "$r" > "log.decomposePar.$r" 2>&1
+        done
+        mv system/decomposeParDict.orig system/decomposeParDict
+        mpirun --oversubscribe -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1
+        reconstructPar -latestTime > log.reconstructPar 2>&1
+    )
+}
+
+run_cellweights_par4() {
+    name="$1"
+    python3 makeCase.py "$name" "$name"
+    (
+        cd "$name"
+        blockMesh > log.blockMesh 2>&1
+        prepMonolithicCHT -cellWeights > log.prepMonolithicCHT 2>&1
+        decomposePar -force > log.decomposePar 2>&1
+        prepMonolithicCHT -decomposeMap > log.prepMonolithicCHT.map 2>&1
+        cp system/decomposeParDict system/decomposeParDict.orig
+        cp system/fluid/decomposeParDict system/decomposeParDict
+        decomposePar -region fluid > log.decomposePar.fluid 2>&1
+        mv system/decomposeParDict.orig system/decomposeParDict
+        mpirun --oversubscribe -np 4 foamMultiRun -parallel > log.foamMultiRun 2>&1
+        reconstructPar -latestTime > log.reconstructPar 2>&1
+    )
+}
+
+run_serial           aniso_rot30_1d
+run_serial           aniso_rot30_2d
+run_serial           temp_dep_kappa
+run_serial           temp_dep_qoft_cv
+run_serial           multi_fluid_air_water
+run_multi_fluid_par2 multi_fluid_par2
+run_cellweights_par4 mpi_cellweights_4p
+run_serial           contact_facezones_auto
+
+python3 check.py

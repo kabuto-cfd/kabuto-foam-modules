@@ -822,14 +822,14 @@ Foam::scalar Foam::solvers::monolithicShellRegion::cellNormalKappa
     const vector& unitNormal,
     const boolList& isSolid,
     const scalarField& kappaEff,
-    const vectorField& kappaSolidVec
+    const symmTensorField& kappaSolid
 ) const
 {
     if (isSolid[celli])
     {
         return monolithicCHT::normalConductivity
         (
-            kappaSolidVec[celli],
+            kappaSolid[celli],
             unitNormal
         );
     }
@@ -926,7 +926,7 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
     const volScalarField& T,
     const boolList& isSolid,
     const volScalarField& kappaEff,
-    const vectorField& kappaSolidVec,
+    const symmTensorField& kappaSolid,
     scalarField& remoteG,
     scalarField& remoteT
 )
@@ -990,7 +990,7 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
                     nf,
                     isSolid,
                     kInt,
-                    kappaSolidVec
+                    kappaSolid
                 );
             remoteG[rs.bfi] =
                 monolithicCHT::shellSideConductance
@@ -1021,7 +1021,7 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
             const vector nf = pSf[i]/max(pMagSf[i], vSmall);
             const scalar kC =
                 isSolid[c]
-              ? monolithicCHT::normalConductivity(kappaSolidVec[c], nf)
+              ? monolithicCHT::normalConductivity(kappaSolid[c], nf)
               : max(kPatch[i], scalar(1e-30));
 
             G1_[i] =
@@ -1051,9 +1051,9 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
                 const label n = nei[fi];
                 const vector nf = SfInt[fi]/max(magSfInt[fi], vSmall);
                 const scalar kO =
-                    cellNormalKappa(o, nf, isSolid, kInt, kappaSolidVec);
+                    cellNormalKappa(o, nf, isSolid, kInt, kappaSolid);
                 const scalar kN =
-                    cellNormalKappa(n, nf, isSolid, kInt, kappaSolidVec);
+                    cellNormalKappa(n, nf, isSolid, kInt, kappaSolid);
 
                 G1_[i] =
                     monolithicCHT::shellSideConductance
@@ -1087,7 +1087,7 @@ void Foam::solvers::monolithicShellRegion::updateSideCoupling
                 const vector nf =
                     mesh_.Sf().boundaryField()[pi][lf]/max(area_[i], vSmall);
                 const scalar kO =
-                    cellNormalKappa(c, nf, isSolid, kInt, kappaSolidVec);
+                    cellNormalKappa(c, nf, isSolid, kInt, kappaSolid);
 
                 G1_[i] =
                     monolithicCHT::shellSideConductance
@@ -1284,7 +1284,7 @@ void Foam::solvers::monolithicShellRegion::solveShell
     const volScalarField& T,
     const boolList& isSolid,
     const volScalarField& kappaEff,
-    const vectorField& kappaSolidVec
+    const symmTensorField& kappaSolid
 )
 {
     const Time& runTime = mesh_.time();
@@ -1306,7 +1306,7 @@ void Foam::solvers::monolithicShellRegion::solveShell
 
     scalarField remoteG;
     scalarField remoteT;
-    updateSideCoupling(T, isSolid, kappaEff, kappaSolidVec, remoteG, remoteT);
+    updateSideCoupling(T, isSolid, kappaEff, kappaSolid, remoteG, remoteT);
 
     const label nL = layers_.size();
     const label nFaces = meshFaces_.size();
@@ -1797,12 +1797,12 @@ void Foam::solvers::monolithicShellRegion::solveAndCouple
     const volScalarField& T,
     const boolList& isSolid,
     const volScalarField& kappaEff,
-    const vectorField& kappaSolidVec,
+    const symmTensorField& kappaSolid,
     volScalarField& shellSu,
     volScalarField& shellSp
 )
 {
-    solveShell(T, isSolid, kappaEff, kappaSolidVec);
+    solveShell(T, isSolid, kappaEff, kappaSolid);
 
     // Couple layer 0 to inner/owner 3D cells and layer L-1 to outer/neighbour
     const label nL = layers_.size();
@@ -1876,7 +1876,7 @@ void Foam::solvers::monolithicShellRegion::solveAndCouple
                         nf,
                         isSolid,
                         kInt,
-                        kappaSolidVec
+                        kappaSolid
                     );
                 const scalar gSide =
                     monolithicCHT::shellSideConductance
@@ -1903,7 +1903,7 @@ Foam::solvers::monolithicShellRegion::patchInnerTemperatures
     const volScalarField& T,
     const boolList& isSolid,
     const volScalarField& kappaEff,
-    const vectorField& kappaSolidVec
+    const symmTensorField& kappaSolid
 ) const
 {
     tmp<scalarField> tTw(new scalarField(meshFaces_.size(), scalar(0)));
@@ -1926,7 +1926,7 @@ Foam::solvers::monolithicShellRegion::patchInnerTemperatures
         const vector nf = pSf[i]/max(pMagSf[i], vSmall);
         const scalar kC =
             isSolid[c]
-          ? monolithicCHT::normalConductivity(kappaSolidVec[c], nf)
+          ? monolithicCHT::normalConductivity(kappaSolid[c], nf)
           : max(kPatch[i], scalar(1e-30));
         Tw[i] =
             monolithicCHT::shellInnerWallTemperature
@@ -1949,16 +1949,16 @@ void Foam::solvers::monolithicShellRegion::postUpdate
     volScalarField& T,
     const boolList& isSolid,
     const volScalarField& kappaEff,
-    const vectorField& kappaSolidVec,
+    const symmTensorField& kappaSolid,
     const bool logSummary
 )
 {
-    solveShell(T, isSolid, kappaEff, kappaSolidVec);
+    solveShell(T, isSolid, kappaEff, kappaSolid);
 
     if (isPatch_)
     {
         const tmp<scalarField> tTw =
-            patchInnerTemperatures(T, isSolid, kappaEff, kappaSolidVec);
+            patchInnerTemperatures(T, isSolid, kappaEff, kappaSolid);
         T.boundaryFieldRef()[patchID_] == tTw();
     }
 
