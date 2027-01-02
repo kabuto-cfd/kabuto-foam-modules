@@ -533,6 +533,7 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     pcmTol_(1e-5),
     condensation_(),
     wallBoiling_(),
+    conv_(),
     addressingReady_(false)
 {
     condensation_.active = false;
@@ -541,6 +542,15 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
     wallBoiling_.active = false;
     wallBoiling_.initialised = false;
     wallBoiling_.fluidIdx = -1;
+    conv_.enabled = false;
+    conv_.minIter = 20;
+    conv_.window = 10;
+    conv_.tempTol = 0.05;
+    conv_.balanceTol = 0.01;
+    conv_.writeFinal = true;
+    conv_.iterCount = 0;
+    conv_.histPos = 0;
+    conv_.histFill = 0;
     if (solidProperties_.found("fluidRegions"))
     {
         fluidRegionNames_ =
@@ -864,7 +874,14 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
                         zDict
                     );
                 const scalar Q0 = src->func->value(runTime.value());
-                const scalar q0 = Q0/max(Vtot, vSmall);
+                if (mag(Q0) > small && Vtot <= small)
+                {
+                    FatalIOErrorInFunction(zDict)
+                        << "Zone '" << zName << "' has Q=" << Q0
+                        << " W but 0 solid cells (Vtot=0). Check createZones."
+                        << exit(FatalIOError);
+                }
+                const scalar q0 = (Vtot > small) ? Q0/Vtot : scalar(0);
                 srcList.append(src);
 
                 Info<< typeName << ": zone '" << zName
@@ -1036,6 +1053,31 @@ Foam::solvers::monolithicEnergy::monolithicEnergy(fvMesh& mesh)
         wallBoiling_.relax = bd.lookupOrDefault<scalar>("relax", 0.4);
     }
 
+    if (solidProperties_.found("convergenceControl"))
+    {
+        const dictionary& cc = solidProperties_.subDict("convergenceControl");
+        conv_.enabled = cc.lookupOrDefault<bool>("enabled", true);
+        conv_.minIter = max(label(1), cc.lookupOrDefault<label>("minIter", 20));
+        conv_.window = max(label(2), cc.lookupOrDefault<label>("window", 10));
+        conv_.tempTol =
+            max(scalar(1e-9), cc.lookupOrDefault<scalar>("tempTol", 0.05));
+        conv_.balanceTol = cc.lookupOrDefault<scalar>("balanceTol", 0.01);
+        conv_.writeFinal = cc.lookupOrDefault<bool>("writeFinal", true);
+        if (conv_.enabled)
+        {
+            const label nMon = max(label(1), solidZoneNames_.size());
+            conv_.zoneTHistory.setSize(conv_.window);
+            forAll(conv_.zoneTHistory, wi)
+            {
+                conv_.zoneTHistory[wi].setSize(nMon, 0);
+            }
+            Info<< typeName << ": steady convergenceControl active (minIter="
+                << conv_.minIter << ", window=" << conv_.window
+                << ", tempTol=" << conv_.tempTol << " K, balanceTol="
+                << conv_.balanceTol << ")." << endl;
+        }
+    }
+
     read();
 
     bool anyFluidReady = false;
@@ -1147,6 +1189,10 @@ void Foam::solvers::monolithicEnergy::updateSolidProperties()
             forAll(cells, ci)
             {
                 const label c = cells[ci];
+                if (!isSolid_[c])
+                {
+                    continue;
+                }
                 const scalar Tc = TInt[c];
                 if (tp.kappaFunc.valid())
                 {
@@ -1320,7 +1366,12 @@ void Foam::solvers::monolithicEnergy::updateHeatSources()
         const labelList& cells = mesh.cellZones()[src.zoneID];
         forAll(cells, ci)
         {
-            qCells[cells[ci]] += qDensity;
+            const label c = cells[ci];
+            if (!isSolid_[c])
+            {
+                continue;
+            }
+            qCells[c] += qDensity;
         }
     }
 
@@ -1339,6 +1390,10 @@ void Foam::solvers::monolithicEnergy::updateHeatSources()
         forAll(cells, ci)
         {
             const label c = cells[ci];
+            if (!isSolid_[c])
+            {
+                continue;
+            }
             const scalar Tc = TInt[c];
             const scalar q0 = tp.qTempFunc->value(Tc)*invScale;
             const scalar qPlus = tp.qTempFunc->value(Tc + dT)*invScale;
@@ -1587,6 +1642,196 @@ void Foam::solvers::monolithicEnergy::thermophysicalTransportCorrector()
 {}
 
 
+void Foam::solvers::monolithicEnergy::checkConvergence()
+{
+    if (!conv_.enabled || !addressingReady_ || !mesh.schemes().steady())
+    {
+        return;
+    }
+
+    const label nZones = solidZoneNames_.size();
+    const label nMon = max(label(1), nZones);
+    if (conv_.zoneTHistory.size() != conv_.window)
+    {
+        conv_.zoneTHistory.setSize(conv_.window);
+        forAll(conv_.zoneTHistory, wi)
+        {
+            conv_.zoneTHistory[wi].setSize(nMon, 0);
+        }
+    }
+
+    const scalarField& V = mesh.V().primitiveField();
+    const scalarField& TInt = T_.primitiveField();
+
+    scalarField volSum(nMon, 0);
+    scalarField tVolSum(nMon, 0);
+    if (nZones > 0)
+    {
+        forAll(TInt, c)
+        {
+            const label z = solidZoneTag_[c];
+            if (z >= 0 && z < nZones)
+            {
+                volSum[z] += V[c];
+                tVolSum[z] += V[c]*TInt[c];
+            }
+        }
+    }
+    else
+    {
+        forAll(TInt, c)
+        {
+            volSum[0] += V[c];
+            tVolSum[0] += V[c]*TInt[c];
+        }
+    }
+
+    forAll(volSum, z)
+    {
+        reduce(volSum[z], sumOp<scalar>());
+        reduce(tVolSum[z], sumOp<scalar>());
+    }
+
+    scalarField& slot = conv_.zoneTHistory[conv_.histPos];
+    forAll(slot, z)
+    {
+        slot[z] = (volSum[z] > vSmall) ? (tVolSum[z]/volSum[z]) : scalar(0);
+    }
+
+    conv_.iterCount++;
+    conv_.histPos = (conv_.histPos + 1) % conv_.window;
+    if (conv_.histFill < conv_.window)
+    {
+        conv_.histFill++;
+    }
+
+    if (conv_.iterCount < conv_.minIter || conv_.histFill < conv_.window)
+    {
+        return;
+    }
+
+    scalar maxSwing = 0;
+    for (label z = 0; z < nMon; ++z)
+    {
+        if (volSum[z] <= vSmall)
+        {
+            continue;
+        }
+        scalar tMin = great;
+        scalar tMax = -great;
+        for (label w = 0; w < conv_.window; ++w)
+        {
+            const scalar tv = conv_.zoneTHistory[w][z];
+            tMin = min(tMin, tv);
+            tMax = max(tMax, tv);
+        }
+        maxSwing = max(maxSwing, tMax - tMin);
+    }
+
+    scalar qIn = 0;
+    scalar qOut = 0;
+    scalar relBal = 0;
+    if (conv_.balanceTol > 0 && nZones > 0)
+    {
+        const scalarField& qv = qVol_.primitiveField();
+        const scalarField& qsp = qVolSp_.primitiveField();
+        forAll(TInt, c)
+        {
+            if (isSolid_[c])
+            {
+                qIn += V[c]*(qv[c] + qsp[c]*TInt[c]);
+            }
+        }
+        reduce(qIn, sumOp<scalar>());
+
+        if (mag(qIn) > small)
+        {
+            forAll(fluidViews_, ri)
+            {
+                const FluidRegionView& fv = fluidViews_[ri];
+                const fvMesh& fMesh = runTime.lookupObject<fvMesh>(fv.name);
+                const label pi = fv.interfacePatchID;
+                if (pi < 0 || fMesh.boundary()[pi].size() == 0)
+                {
+                    continue;
+                }
+                const volScalarField& fT =
+                    fMesh.lookupObject<volScalarField>("T");
+                const thermophysicalTransportModel& fTTM =
+                    fMesh.lookupObject<thermophysicalTransportModel>
+                    (
+                        thermophysicalTransportModel::typeName
+                    );
+                const tmp<scalarField> tkEff = fTTM.kappaEff(pi);
+                const tmp<scalarField> tSn = fT.boundaryField()[pi].snGrad();
+                const scalarField& magSf =
+                    fMesh.magSf().boundaryField()[pi];
+                qOut += sum(tkEff()*magSf*tSn());
+
+                if
+                (
+                    fv.radiationActive
+                 && fMesh.foundObject<volScalarField>(qrName_)
+                )
+                {
+                    const volScalarField& qrF =
+                        fMesh.lookupObject<volScalarField>(qrName_);
+                    qOut -= sum(qrF.boundaryField()[pi]*magSf);
+                }
+            }
+
+            const fvBoundaryMesh& bMesh = mesh.boundary();
+            forAll(bMesh, pi)
+            {
+                const fvPatch& fvp = bMesh[pi];
+                if (fvp.coupled() || fvp.size() == 0)
+                {
+                    continue;
+                }
+                const labelUList& fc = fvp.faceCells();
+                const scalarField& magSf = mesh.magSf().boundaryField()[pi];
+                const scalarField& kP = kappaEff_.boundaryField()[pi];
+                const tmp<scalarField> tSn = T_.boundaryField()[pi].snGrad();
+                const scalarField& sn = tSn();
+                forAll(fc, lf)
+                {
+                    if (isSolid_[fc[lf]])
+                    {
+                        qOut -= kP[lf]*magSf[lf]*sn[lf];
+                    }
+                }
+            }
+
+            reduce(qOut, sumOp<scalar>());
+            relBal = mag(qIn - qOut)/mag(qIn);
+        }
+    }
+
+    const bool tempOk = (maxSwing <= conv_.tempTol);
+    const bool balOk = (conv_.balanceTol <= 0 || relBal <= conv_.balanceTol);
+
+    if (tempOk && balOk)
+    {
+        Info<< typeName << ": converged at time " << runTime.name()
+            << " (iter=" << conv_.iterCount
+            << ", maxZoneSwing=" << maxSwing << " K <= " << conv_.tempTol
+            << " K, relBalance=" << relBal
+            << ", Qin=" << qIn << " W, Qout=" << qOut
+            << " W): stopping run." << endl;
+
+        Time& mutableTime = const_cast<Time&>(runTime);
+        if (conv_.writeFinal)
+        {
+            mutableTime.writeAndEnd();
+        }
+        else
+        {
+            mutableTime.stopAt(Time::stopAtControl::noWriteNow);
+        }
+    }
+}
+
+
 void Foam::solvers::monolithicEnergy::postSolve()
 {
     if (!addressingReady_)
@@ -1607,6 +1852,8 @@ void Foam::solvers::monolithicEnergy::postSolve()
             uFull[fv.fluidToFullCell[fc]] = uFluid[fc];
         }
     }
+
+    checkConvergence();
 }
 
 

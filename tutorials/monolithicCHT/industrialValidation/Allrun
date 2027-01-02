@@ -1,0 +1,56 @@
+#!/bin/sh
+# Course 2 industrial validation for monolithic CHT:
+#   1. B7 : automatic steady-state convergence stop (convergenceControl)
+#   2. B5 : high-y+ turbulent CHT (y+ ~ 50, kOmegaSST + alphatJayatillekeWallFunction)
+#           parity against standard OpenFOAM-14 foamMultiRun (coupledTemperature)
+#   3. B4 : coexistence with fluid-region fvModels (Darcy-Forchheimer porosityForce
+#           + internal fan semiImplicitSource) via preserved fluid cellZones
+cd "${0%/*}" || exit 1
+
+rm -rf cases results.txt
+mkdir -p cases
+
+# 1. B7 auto-stop
+d_b7="cases/b7_autostop"
+python3 makeCase.py "$d_b7" b7_autostop
+(
+    cd "$d_b7" \
+    && blockMesh > log.blockMesh 2>&1 \
+    && prepMonolithicCHT > log.prepMonolithicCHT 2>&1 \
+    && foamMultiRun > log.foamMultiRun 2>&1
+) || { echo "Allrun: b7_autostop failed" 1>&2; exit 1; }
+
+# 2a. B5 high-y+ monolithic
+d_b5m="cases/b5_high_yplus_mono"
+python3 makeCase.py "$d_b5m" b5_mono
+(
+    cd "$d_b5m" \
+    && blockMesh > log.blockMesh 2>&1 \
+    && prepMonolithicCHT > log.prepMonolithicCHT 2>&1 \
+    && foamMultiRun > log.foamMultiRun 2>&1
+) || { echo "Allrun: b5_high_yplus_mono failed" 1>&2; exit 1; }
+
+# 2b. B5 high-y+ standard foamMultiRun reference
+d_b5s="cases/b5_high_yplus_std"
+python3 makeCase.py "$d_b5s" b5_std
+(
+    cd "$d_b5s" \
+    && blockMesh > log.blockMesh 2>&1 \
+    && splitMeshRegions -cellZones all > log.splitMeshRegions 2>&1 \
+    && foamMultiRun > log.foamMultiRun 2>&1
+) || { echo "Allrun: b5_high_yplus_std failed" 1>&2; exit 1; }
+
+# 3. B4 porous filter + internal fan momentum source
+d_b4="cases/b4_porous_fan"
+python3 makeCase.py "$d_b4" b4_porous_fan
+(
+    cd "$d_b4" \
+    && blockMesh > log.blockMesh 2>&1 \
+    && prepMonolithicCHT > log.prepMonolithicCHT 2>&1 \
+    && foamMultiRun > log.foamMultiRun 2>&1
+) || { echo "Allrun: b4_porous_fan failed" 1>&2; exit 1; }
+
+python3 check.py "$d_b7" "$d_b5m" "$d_b5s" "$d_b4" > results.txt
+rc=$?
+cat results.txt
+exit $rc

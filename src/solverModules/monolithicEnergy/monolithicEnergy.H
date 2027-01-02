@@ -327,6 +327,22 @@ class monolithicEnergy
         };
 
 
+        //- Steady-state automatic convergence stop control
+        struct ConvergenceControl
+        {
+            bool enabled;
+            label minIter;
+            label window;
+            scalar tempTol;
+            scalar balanceTol;
+            bool writeFinal;
+            label iterCount;
+            label histPos;
+            label histFill;
+            List<scalarField> zoneTHistory;
+        };
+
+
     // Private Data
 
         scalar maxDeltaT_;
@@ -385,6 +401,7 @@ class monolithicEnergy
         scalar pcmTol_;
         CondensationModel condensation_;
         WallBoilingModel wallBoiling_;
+        ConvergenceControl conv_;
 
         bool addressingReady_;
 
@@ -456,6 +473,10 @@ class monolithicEnergy
 
         //- Synchronise T, Tw, he, and thermo properties back to fluid region
         void syncFluidThermo();
+
+        //- Monitor steady-state zone temperatures and heat balance; stop
+        //  cleanly via writeAndEnd() once within tolerances
+        void checkConvergence();
 
 
 protected:

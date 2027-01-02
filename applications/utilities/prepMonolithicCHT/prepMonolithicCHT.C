@@ -367,6 +367,47 @@ void extractFluidSubMesh
     patches.transfer(patchList);
     fluidPoly.addPatches(patches, false);
 
+    // Map any full-mesh cellZones (e.g. porous media, MRF, fan zones) whose
+    // cells belong to this fluid sub-mesh into constant/<region>/polyMesh
+    const labelList& subCellMap = subsetter.cellMap();
+    labelList fullToSubCell(mesh.nCells(), -1);
+    forAll(subCellMap, sc)
+    {
+        fullToSubCell[subCellMap[sc]] = sc;
+    }
+
+    DynamicList<cellZone*> czList;
+    forAll(mesh.cellZones(), czi)
+    {
+        const cellZone& cz = mesh.cellZones()[czi];
+        DynamicList<label> mapped;
+        forAll(cz, ci)
+        {
+            const label sc = fullToSubCell[cz[ci]];
+            if (sc >= 0)
+            {
+                mapped.append(sc);
+            }
+        }
+        if (!mapped.empty())
+        {
+            labelList addr;
+            addr.transfer(mapped);
+            czList.append
+            (
+                new cellZone(cz.name(), move(addr), fluidPoly.cellZones())
+            );
+        }
+    }
+    if (!czList.empty())
+    {
+        List<pointZone*> emptyPz;
+        List<faceZone*> emptyFz;
+        List<cellZone*> czs;
+        czs.transfer(czList);
+        fluidPoly.addZones(emptyPz, emptyFz, czs);
+    }
+
     fluidPoly.setInstance(runTime.constant());
     if (!fluidPoly.write())
     {
